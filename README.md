@@ -47,12 +47,23 @@ per epoch, and the other experiments 5–20% faster.
 ```bash
 uv run python scripts/train.py configs/atom_fock.yaml                       # every seed
 uv run python scripts/train.py configs/atom_fock.yaml --epochs 200 --seeds 42 --allow-dirty   # quick check
-uv run python scripts/train.py configs/atom_coherent.yaml --workers 5      # 5 seeds at a time
+uv run python scripts/train.py configs/atom_coherent.yaml --workers 5      # 5 processes
 ```
 
-`--workers N` trains N seeds at once, each in its own process on one thread; a seed gives
-the same result as when trained alone. On an M3 Pro (5 performance + 6 efficiency
-cores), throughput stops growing at about 5–8 workers, roughly 3.5× a single process.
+The seeds of a config train together as one batched model (`pinn_jc.training.batched`):
+one stacked network evaluates the real and imaginary parts of every seed's state, and
+its time derivative, in one pass per epoch. Each seed keeps its own initialisation,
+losses and Adam updates, so the runs are those of training each seed alone up to
+rounding; training amplifies rounding, so individual runs drift apart from unbatched
+ones after a few hundred epochs (as runs on different machines do). On one thread this
+is 1.5–3× faster per run than one seed after another; `meta.json` records
+`"batched": true` and each seed's `metrics.json` its `batch_size`. Configs that differ
+across seeds in more than the seed, hold out a validation window, fix the couplings,
+or use dropout or a hard initial condition train one seed at a time; `--no-batch`
+forces that.
+
+`--workers N` splits the seeds into N groups, each trained in its own process on one
+thread. A batch gives the same result whichever group it trains in.
 
 Each run writes `saved_artifacts/runs/<name>/<UTC timestamp>_<commit>/`:
 

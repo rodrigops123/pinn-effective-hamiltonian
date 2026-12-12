@@ -353,24 +353,39 @@ class HamiltonianAction:
         Parameters
         ----------
         psi : torch.Tensor
-            (n, D) complex states at the first n times of the grid.
+            (n, D) complex states at the first n times of the grid, or (K, n, D) for
+            K trajectories (e.g. runs trained together).
         couplings : torch.Tensor, optional
-            Learnable coefficients, as in ``Hamiltonian.to_torch``.
+            Learnable coefficients, as in ``Hamiltonian.to_torch``; for (K, n, D)
+            states, (K, n_couplings), one row per trajectory.
 
         Returns
         -------
         torch.Tensor
-            (n, D) complex, row k being H(t_k) ψ(t_k).
+            Shaped like ``psi``, row k being H(t_k) ψ(t_k).
         """
-        learned = self._hamiltonian._learned_couplings(couplings)
+        if psi.dim() == 3 and couplings is not None:
+            learned = self._batched_couplings(couplings, len(psi))
+        else:
+            learned = self._hamiltonian._learned_couplings(couplings)
         total = None
         for name, apply, phases in self._terms:
             coefficient = self._hamiltonian._coefficient(name, self._params, learned)
             value = coefficient * apply(psi)
             if phases is not None:
-                value = phases[: len(psi)] * value
+                value = phases[: psi.shape[-2]] * value
             total = value if total is None else total + value
         return total
+
+    def _batched_couplings(self, couplings: torch.Tensor, n_runs: int) -> dict:
+        """Name -> (K, 1, 1) coupling of every trajectory."""
+        names = self._hamiltonian.picture.couplings
+        if couplings.shape != (n_runs, len(names)):
+            raise ValueError(
+                f"expected couplings of shape ({n_runs}, {len(names)}) for "
+                f"{n_runs} trajectories, got {tuple(couplings.shape)}"
+            )
+        return {name: couplings[:, i, None, None] for i, name in enumerate(names)}
 
 
 def _row_operator(matrix: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
@@ -379,4 +394,4 @@ def _row_operator(matrix: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor
         return lambda psi: psi @ matrix.T
     columns = matrix.abs().argmax(dim=1)
     values = matrix.gather(1, columns[:, None])[:, 0]
-    return lambda psi: values * psi[:, columns]
+    return lambda psi: values * psi[..., columns]
