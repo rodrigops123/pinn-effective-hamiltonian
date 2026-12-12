@@ -1,13 +1,15 @@
 """Figure of the final sweep: learned g2 against g/ω, Rabi and JC data.
 
-For every ``<prefix>_{rabi,jc}_w<ω><suffix>`` experiment with a
-``<prefix>_{rabi,jc}_w<ω>_init005<suffix>`` partner (the second g2 start,
-docs/studies/g2_start.md), each seed keeps the start with the lower
-total loss. The shaded band is the range of g2 whose exact data stay within the fit
-floor of the training data (``pinn_jc.sweep.resolution_band``). The selected
-couplings and losses of every seed go to ``<prefix>_sweep.json`` next to the
-figure. ``--suffix`` selects variants such as the extra noise draws
-(``final_noise_rabi_w10_nseed1``); outputs are named ``<prefix><suffix>_...``.
+Every ``<prefix>_{rabi,jc}_w<ω><suffix>`` experiment is grouped with its candidates:
+the second g2 start ``_init005`` (docs/studies/g2_start.md) and, where they exist, the
+runs with a 5× ODE weight ``_ode5`` and ``_init005_ode5``. Each seed keeps the
+candidate with the lowest total (unweighted) loss. Rabi data need the ``_init005``
+partner; JC data may have one start only. The shaded band is the range of g2 whose
+exact data stay within the fit floor of the training data
+(``pinn_jc.sweep.resolution_band``). The selected couplings and losses of every seed go
+to ``<prefix>_sweep.json`` next to the figure. ``--suffix`` selects variants such as
+the extra noise draws (``final_noise_rabi_w10_nseed1``); outputs are named
+``<prefix><suffix>_...``.
 
 Usage:
     uv run python scripts/make_sweep_figure.py
@@ -39,6 +41,13 @@ from pinn_jc.sweep import (  # noqa: E402
 from pinn_jc.visualization import plots  # noqa: E402
 
 SECOND_START = "_init005"
+# (label, name suffix) of every candidate run of a seed; the first is the experiment.
+CANDIDATES = (
+    ("g2 near 1", ""),
+    ("g2 = 0.05", SECOND_START),
+    ("g2 near 1, ODE x5", "_ode5"),
+    ("g2 = 0.05, ODE x5", SECOND_START + "_ode5"),
+)
 
 
 def latest_output(experiment_dir: Path) -> Path:
@@ -59,22 +68,30 @@ def check_clean(output: Path) -> str:
 
 def sweep_experiments(
     runs: Path, prefix: str, suffix: str = ""
-) -> list[tuple[str, Path, Path]]:
-    """Return (data, first start, second start) for every experiment pair."""
+) -> list[tuple[str, dict[str, Path]]]:
+    """Return (data, {candidate label: experiment directory}) for every experiment.
+
+    Rabi data need the second start; JC data may have the first only.
+    """
     pattern = re.compile(rf"({re.escape(prefix)}_(rabi|jc)_w[\d.]+){re.escape(suffix)}")
-    pairs = []
+    groups = []
     for first in sorted(runs.iterdir()):
         match = pattern.fullmatch(first.name)
         if match is None:
             continue
-        second = runs / (match.group(1) + SECOND_START + suffix)
-        if second.is_dir():
-            pairs.append((match.group(2), first, second))
-    if not pairs:
+        candidates = {
+            label: runs / (match.group(1) + tail + suffix)
+            for label, tail in CANDIDATES
+            if (runs / (match.group(1) + tail + suffix)).is_dir()
+        }
+        if CANDIDATES[1][0] in candidates or match.group(2) == "jc":
+            groups.append((match.group(2), candidates))
+    if not groups:
         raise SystemExit(
-            f"no {prefix}_*_w*{suffix} experiments with a {SECOND_START} partner"
+            f"no {prefix}_jc_w*{suffix} experiments, nor {prefix}_rabi_w*{suffix} "
+            f"ones with a {SECOND_START} partner"
         )
-    return pairs
+    return groups
 
 
 def main():
@@ -96,10 +113,13 @@ def main():
     warnings.filterwarnings("ignore")
     plots.use_style(usetex=not args.no_usetex)
     points, table = [], {}
-    for data, first, second in sweep_experiments(args.runs, args.prefix, args.suffix):
+    for data, candidates in sweep_experiments(args.runs, args.prefix, args.suffix):
+        first = candidates[CANDIDATES[0][0]]
+        if len(candidates) == 1:
+            print(f"{first.name}: one start only")
         starts = {}
         commits = set()
-        for name, experiment in (("g2 near 1", first), ("g2 = 0.05", second)):
+        for name, experiment in candidates.items():
             output = latest_output(experiment)
             commits.add(check_clean(output))
             starts[name] = [

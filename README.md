@@ -157,10 +157,12 @@ uv run python scripts/make_sweep_figure.py --prefix final --floor 2e-3
 ```
 
 It writes `saved_artifacts/figures/final_g2_sweep.{pdf,png}` and the per-seed table
-`final_sweep.json`, and refuses outputs of a dirty tree or starts whose settings differ
-in more than the seed and `coupling_init`. `--prefix final_noise` draws the sweep with
-measurement noise; `--suffix _nseed1` (or `_nseed2`) selects the experiments with another
-noise draw, `final_noise_{rabi,jc}_w<ω>[_init005]_nseed1`.
+`final_sweep.json`, and refuses outputs of a dirty tree or candidates whose settings
+differ in more than the seed, `coupling_init` and the loss weights. Where they exist,
+the `_ode5` and `_init005_ode5` experiments (ODE loss weighted 5×) join the candidates
+of each seed. `--prefix final_noise` draws the sweep with measurement noise;
+`--suffix _nseed1` (or `_nseed2`) selects the experiments with another noise draw,
+`final_noise_{rabi,jc}_w<ω>[_init005]_nseed1`.
 
 The g2 start map (`docs/studies/noise_sweep_basins.md`) plots the learned g2 against its
 initial value for every `g2basin_rabi_w<ω>_g2init<g2>` experiment, one panel per ω:
@@ -239,7 +241,7 @@ scripts/
     make_figures.py          render the figures of saved runs
     migrate_pickles.py       convert result pickles of earlier code versions
     summarize_runs.py        per-seed couplings, losses and fidelity (the study tables)
-    make_sweep_figure.py     learned g2 against g/ω, one start per seed by lowest loss
+    make_sweep_figure.py     learned g2 against g/ω, one candidate per seed by lowest loss
     make_basin_figure.py     learned g2 against its initial value (g2 start map)
     rwa_sweep_preparation.py field dimension, Rabi–JC difference and g2 resolution per ω
     g2_bias_diagnostics.py   loss landscape and supervised-fit diagnostics of g2
