@@ -53,3 +53,30 @@ def test_too_small_field_is_rejected():
 def test_single_level_atom_is_rejected():
     with pytest.raises(ValueError, match="at least two atomic levels"):
         initial_state("fock", {"atom": 1, "field": 3})
+
+
+def test_fock_options_choose_photon_number_and_atom():
+    dims = {"atom": 2, "field": 4}
+
+    for atom, offset in (("g", 0), ("e", 4)):
+        amplitudes = initial_state("fock", dims, n=3, atom=atom).full().ravel()
+        np.testing.assert_allclose(amplitudes, np.eye(8)[offset + 3])
+
+
+def test_coherent_atom_option_only_moves_the_atom():
+    dims = {"atom": 2, "field": 5}
+    ground = initial_state("coherent", dims, alpha=0.5).full().ravel()
+    excited = initial_state("coherent", dims, alpha=0.5, atom="e").full().ravel()
+
+    np.testing.assert_allclose(excited[5:], ground[:5])
+    np.testing.assert_allclose(excited[:5], 0)
+
+
+def test_photon_number_outside_the_field_is_rejected():
+    with pytest.raises(ValueError, match="needs a field dimension > 3, got 3"):
+        initial_state("fock", {"atom": 2, "field": 3}, n=3)
+
+
+def test_unknown_atom_level_is_rejected():
+    with pytest.raises(ValueError, match="atom must be 'g' or 'e', got 'up'"):
+        initial_state("coherent", {"atom": 2, "field": 3}, atom="up")

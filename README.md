@@ -186,6 +186,9 @@ It writes `saved_artifacts/figures/g2basin_rabi.{pdf,png}` and the per-seed tabl
   picture, time dependent), `rabi` (one coupling per process; Hermitian only for
   g1 = g2, g3 = g4) and `geral` (Rabi with two-photon and drive terms). Learned
   couplings follow the order of `Picture.couplings`.
+- **Initial states** (`physics.init_state`): `fock` is |e,0⟩ and `coherent` |g,α⟩ unless
+  `physics.init_state_options` says otherwise, e.g. `{n: 2, atom: g}` or
+  `{alpha: 0.5, atom: e}`.
 - **Scaled time.** With `data.scale_time` the network sees τ = t/T and the ODE becomes
   dψ/dτ = −iTH(t)ψ, with H evaluated at physical time.
 - **Truncation.** `physics.truncation: field` (default) keeps the full product basis;

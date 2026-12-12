@@ -61,7 +61,7 @@ def simulate(
     picture: str = "interaction",
     dims: Mapping[str, int] | None = None,
     frame: Frame | str | None = None,
-    init_state_options: Mapping[str, float] | None = None,
+    init_state_options: Mapping[str, float | str] | None = None,
     truncation: str = "field",
 ) -> SimulationData:
     """Simulate the atom-cavity system on ``n_time_steps`` points of [0, tfinal].
@@ -84,7 +84,7 @@ def simulate(
         Frame of the returned states; by default the frame of ``picture``, so the
         states satisfy dψ/dt = -i H ψ with that picture's Hamiltonian.
     init_state_options : Mapping[str, float], optional
-        Passed to the initial state (e.g. ``alpha``, ``r``).
+        Passed to the initial state (e.g. ``alpha``, ``n``, ``atom``).
     truncation : str
         Basis of the returned states and observables (``physics.basis``). The
         system is always integrated in the full product basis; with

@@ -16,8 +16,18 @@ class InitialState:
     build: Callable[..., qutip.Qobj]
 
 
-def _fock(dims):
-    return qutip.tensor(qutip.basis(dims["atom"], 1), qutip.basis(dims["field"], 0))
+def _atom(dims, level):
+    if level not in ("g", "e"):
+        raise ValueError(f"atom must be 'g' or 'e', got {level!r}")
+    return qutip.basis(dims["atom"], "ge".index(level))
+
+
+def _fock(dims, n=0, atom="e"):
+    if not 0 <= n < dims["field"]:
+        raise ValueError(
+            f"photon number n = {n} needs a field dimension > {n}, got {dims['field']}"
+        )
+    return qutip.tensor(_atom(dims, atom), qutip.basis(dims["field"], n))
 
 
 def _fock_superposition(dims):
@@ -29,10 +39,8 @@ def _fock_superposition(dims):
     return qutip.tensor(qutip.basis(dims["atom"], 0), field)
 
 
-def _coherent(dims, alpha=1.0):
-    return qutip.tensor(
-        qutip.basis(dims["atom"], 0), qutip.coherent(dims["field"], alpha)
-    )
+def _coherent(dims, alpha=1.0, atom="g"):
+    return qutip.tensor(_atom(dims, atom), qutip.coherent(dims["field"], alpha))
 
 
 def _squeeze(dims, r=1.0):
@@ -41,12 +49,12 @@ def _squeeze(dims, r=1.0):
 
 
 INITIAL_STATES = {
-    "fock": InitialState("|e> ⊗ |0>", 1, _fock),
+    "fock": InitialState("|e> ⊗ |0>; options n, atom ('g' or 'e')", 1, _fock),
     "fock_superposition": InitialState(
         "|g> ⊗ (|0> + |1> + |2>)/√3", 3, _fock_superposition
     ),
     "coherent": InitialState(
-        "|g> ⊗ |α>, truncated to the field dimension", 1, _coherent
+        "|g> ⊗ |α>, truncated to the field dimension; options alpha, atom", 1, _coherent
     ),
     "squeeze": InitialState(
         "|g> ⊗ S(r)|0>, truncated to the field dimension", 1, _squeeze
@@ -55,7 +63,7 @@ INITIAL_STATES = {
 
 
 def initial_state(name: str, dims: Mapping[str, int], **options) -> qutip.Qobj:
-    """Build a normalized initial state; ``options`` are e.g. ``alpha`` or ``r``."""
+    """Build a normalized initial state; ``options`` are e.g. ``alpha`` or ``n``."""
     if name not in INITIAL_STATES:
         raise ValueError(
             f"unknown initial state {name!r}; choose from {sorted(INITIAL_STATES)}"
