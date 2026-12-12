@@ -75,9 +75,16 @@ def final_metrics(history: TrainingHistory) -> dict:
 
 
 def save_run(
-    result: TrainingResult, run_dir: Path | str, elapsed_seconds: float
+    result: TrainingResult,
+    run_dir: Path | str,
+    elapsed_seconds: float,
+    extra_metrics: dict | None = None,
 ) -> Path:
-    """Write a run directory (see module docstring); returns its path."""
+    """Write a run directory (see module docstring); returns its path.
+
+    ``extra_metrics`` go to metrics.json too, e.g. ``batch_size`` for runs trained
+    together (whose ``elapsed_seconds`` is then the time of the whole batch).
+    """
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=False)
     write_yaml(run_dir / "config.yaml", result.config.to_dict())
@@ -95,6 +102,7 @@ def save_run(
     metrics = {
         **final_metrics(result.history),
         "elapsed_seconds": round(elapsed_seconds, 2),
+        **(extra_metrics or {}),
     }
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
     return run_dir

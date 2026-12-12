@@ -4,6 +4,10 @@ Usage:
     uv run python scripts/train.py configs/atom_fock.yaml
     uv run python scripts/train.py configs/atom_fock.yaml --seeds 42 43 --epochs 100 --allow-dirty
     uv run python scripts/train.py configs/atom_coherent.yaml --workers 5
+    uv run python scripts/train.py configs/atom_fock.yaml --no-batch
+
+The seeds train together as one batched model where pinn_jc.training.batched supports
+the config (--no-batch trains them one after another, as before).
 
 Results go to saved_artifacts/runs/<name>/<timestamp>_<commit>/ (see pinn_jc.experiments).
 """
@@ -32,7 +36,10 @@ def main() -> None:
         "--workers",
         type=int,
         default=1,
-        help="seeds trained in parallel, one thread each (5-6 on an M3 Pro)",
+        help="processes, one thread each, that split the seeds between them",
+    )
+    parser.add_argument(
+        "--no-batch", action="store_true", help="train the seeds one at a time"
     )
     parser.add_argument("--no-progress", action="store_true", help="hide progress bars")
     parser.add_argument("--log-level", default="INFO")
@@ -49,6 +56,7 @@ def main() -> None:
             allow_dirty=args.allow_dirty,
             progress_bar=not args.no_progress,
             workers=args.workers,
+            batched=not args.no_batch,
         )
     except DirtyWorkingTreeError as error:
         sys.exit(f"error: {error}")

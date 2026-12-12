@@ -81,6 +81,14 @@ def test_starts_with_other_settings_are_not_compared(two_starts):
         select_starts(starts)
 
 
+def test_runs_with_other_loss_weights_are_compared(two_starts):
+    config = two_starts["near 1"][0].config
+    weights = replace(config.training.loss_weights, ode=5.0)
+    heavier = replace(config, training=replace(config.training, loss_weights=weights))
+    starts = {"a": [fake(1, "a", 2.0, config)], "b": [fake(1, "b", 1.0, heavier)]}
+    assert select_starts(starts)[1].start == "b"
+
+
 def test_resolution_band_contains_the_truth():
     rabi = short("final_rabi_w5").config
     jc = short("final_jc_w100").config

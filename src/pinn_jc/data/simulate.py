@@ -14,6 +14,9 @@ from pinn_jc.physics.operators import observables
 from pinn_jc.physics.states import initial_state
 from pinn_jc.settings import DEVICE
 
+# QuTiP's defaults (rtol 1e-6) err by up to 2e-3 in <a†a> for |α = 2> at ω = 100.
+SOLVER_TOLERANCES = {"atol": 1e-12, "rtol": 1e-10, "nsteps": 100_000}
+
 
 @dataclass(frozen=True)
 class SimulationData:
@@ -61,7 +64,7 @@ def simulate(
     picture: str = "interaction",
     dims: Mapping[str, int] | None = None,
     frame: Frame | str | None = None,
-    init_state_options: Mapping[str, float] | None = None,
+    init_state_options: Mapping[str, float | str] | None = None,
     truncation: str = "field",
 ) -> SimulationData:
     """Simulate the atom-cavity system on ``n_time_steps`` points of [0, tfinal].
@@ -84,7 +87,7 @@ def simulate(
         Frame of the returned states; by default the frame of ``picture``, so the
         states satisfy dψ/dt = -i H ψ with that picture's Hamiltonian.
     init_state_options : Mapping[str, float], optional
-        Passed to the initial state (e.g. ``alpha``, ``r``).
+        Passed to the initial state (e.g. ``alpha``, ``n``, ``atom``).
     truncation : str
         Basis of the returned states and observables (``physics.basis``). The
         system is always integrated in the full product basis; with
@@ -113,7 +116,7 @@ def simulate(
         initial_state(init_state, dims, **(init_state_options or {})),
         times,
         e_ops=measured,
-        options={"store_states": True},
+        options={"store_states": True, **SOLVER_TOLERANCES},
     )
 
     states = np.array(

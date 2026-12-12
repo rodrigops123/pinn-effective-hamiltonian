@@ -20,8 +20,12 @@ An experiment file is an ExperimentConfig plus an ``experiment`` section::
         summary.json      final metrics of every seed, mean and std of the couplings
         seed_<s>/         one run directory per seed (see pinn_jc.io.runs)
 
-With ``workers`` > 1 the seeds train in parallel processes, one torch thread each;
-``train.log`` still lists the seeds in order.
+Seeds that ``train_batch`` supports (configs differing only in the seed, learned
+couplings, no validation window, no dropout) train together as one batched model,
+which is faster than one run after another and gives the same runs up to rounding.
+With ``workers`` > 1 the seeds are split into that many groups (batches, or single
+seeds otherwise) trained in parallel processes, one torch thread each; ``train.log``
+still lists the groups in order.
 """
 
 import io
@@ -40,6 +44,7 @@ import torch
 import yaml
 
 from pinn_jc.io.runs import environment_info, git_info, save_run, write_yaml
+from pinn_jc.training.batched import batch_unsupported_reason, train_batch
 from pinn_jc.training.config import ExperimentConfig
 from pinn_jc.training.trainer import train
 
@@ -117,13 +122,16 @@ def run_experiment(
     allow_dirty: bool = False,
     progress_bar: bool = True,
     workers: int = 1,
+    batched: bool = True,
 ) -> Path:
     """Train every seed of ``experiment`` and save the results; returns the output dir.
 
     Refuses to run with uncommitted changes to tracked files unless ``allow_dirty``,
-    so that every stored result maps to a commit. With ``workers`` > 1, up to that
-    many seeds train at once, each in its own process with one torch thread and no
-    progress bar.
+    so that every stored result maps to a commit. With ``batched`` (the default) the
+    seeds train as one batched model when ``train_batch`` supports them, otherwise
+    one after another with ``train``. With ``workers`` > 1 the seeds are split into
+    that many groups trained at once, each in its own process with one torch thread
+    and no progress bar.
     """
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")
@@ -160,14 +168,15 @@ def run_experiment(
         )
         for seed in experiment.seeds
     }
+    batch = batched and batch_unsupported_reason(list(configs.values())) is None
+    groups = _groups(list(configs.values()), workers, batch)
     summaries = {}
     try:
-        if workers == 1:
-            for seed, config in configs.items():
-                summaries[seed] = _train_seed(experiment.name, config, out_dir)
+        if len(groups) == 1:
+            summaries = _train_group(experiment.name, groups[0], out_dir, batch)
         else:
-            summaries = _train_seeds_in_parallel(
-                experiment.name, configs, out_dir, workers, handler
+            summaries = _train_groups_in_parallel(
+                experiment.name, groups, out_dir, batch, handler, workers
             )
     finally:
         package_logger.removeHandler(handler)
@@ -180,7 +189,8 @@ def run_experiment(
         "environment": environment_info(),
         "command": sys.argv,
         "workers": workers,
-        "torch_threads": 1 if workers > 1 else torch.get_num_threads(),
+        "batched": batch,
+        "torch_threads": 1 if len(groups) > 1 else torch.get_num_threads(),
         "started_utc": started.isoformat(),
         "finished_utc": datetime.now(UTC).isoformat(),
     }
@@ -191,13 +201,49 @@ def run_experiment(
     return out_dir
 
 
-def _train_seed(name: str, config: ExperimentConfig, out_dir: Path) -> dict:
-    """Train one seed, save its run directory and return its final metrics."""
-    seed = config.training.seed
-    logger.info("%s: seed %d", name, seed)
+def _groups(configs: list, workers: int, batch: bool) -> list[list]:
+    """Split the seeds' configs into the groups trained by each worker process."""
+    if not batch:
+        if workers == 1:
+            return [configs]
+        return [[config] for config in configs]
+    n_groups = min(workers, len(configs))
+    size, extra = divmod(len(configs), n_groups)
+    groups, start = [], 0
+    for i in range(n_groups):
+        stop = start + size + (i < extra)
+        groups.append(configs[start:stop])
+        start = stop
+    return groups
+
+
+def _train_group(name: str, configs: list, out_dir: Path, batch: bool) -> dict:
+    """Train a group of seeds, save their run directories, return their metrics."""
+    seeds = [config.training.seed for config in configs]
+    if not batch:
+        summaries = {}
+        for config in configs:
+            logger.info("%s: seed %d", name, config.training.seed)
+            start = time.perf_counter()
+            result = train(config)
+            summaries[config.training.seed] = _save(
+                result, out_dir, time.perf_counter() - start
+            )
+        return summaries
+    logger.info("%s: seeds %s, batched", name, seeds)
     start = time.perf_counter()
-    result = train(config)
-    save_run(result, out_dir / f"seed_{seed}", time.perf_counter() - start)
+    results = train_batch(configs)
+    elapsed = time.perf_counter() - start
+    return {
+        result.config.training.seed: _save(result, out_dir, elapsed, len(results))
+        for result in results
+    }
+
+
+def _save(result, out_dir: Path, elapsed: float, batch_size: int = 1) -> dict:
+    seed = result.config.training.seed
+    extra = {"batch_size": batch_size} if batch_size > 1 else None
+    save_run(result, out_dir / f"seed_{seed}", elapsed, extra)
     return json.loads((out_dir / f"seed_{seed}" / "metrics.json").read_text())
 
 
@@ -205,8 +251,8 @@ def _init_worker() -> None:
     torch.set_num_threads(1)
 
 
-def _train_seed_in_worker(name: str, config: ExperimentConfig, out_dir: Path):
-    """``_train_seed`` in a worker process; also returns the seed's log text."""
+def _train_group_in_worker(name: str, configs: list, out_dir: Path, batch: bool):
+    """``_train_group`` in a worker process; also returns the group's log text."""
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
@@ -214,34 +260,37 @@ def _train_seed_in_worker(name: str, config: ExperimentConfig, out_dir: Path):
     package_logger.setLevel(logging.INFO)
     package_logger.addHandler(handler)
     try:
-        metrics = _train_seed(name, config, out_dir)
+        metrics = _train_group(name, configs, out_dir, batch)
     finally:
         package_logger.removeHandler(handler)
     return metrics, stream.getvalue()
 
 
-def _train_seeds_in_parallel(name, configs, out_dir, workers, log_handler) -> dict:
-    """Train the seeds in ``workers`` processes; logs are written in seed order."""
+def _train_groups_in_parallel(
+    name, groups, out_dir, batch, log_handler, workers
+) -> dict:
+    """Train the groups in up to ``workers`` processes; logs come in group order."""
     summaries = {}
     pool = ProcessPoolExecutor(
-        max_workers=min(workers, len(configs)),
+        max_workers=min(workers, len(groups)),
         mp_context=multiprocessing.get_context("spawn"),
         initializer=_init_worker,
     )
     try:
-        futures = {
-            seed: pool.submit(_train_seed_in_worker, name, config, out_dir)
-            for seed, config in configs.items()
-        }
-        for seed, future in futures.items():
-            summaries[seed], log_text = future.result()
+        futures = [
+            pool.submit(_train_group_in_worker, name, group, out_dir, batch)
+            for group in groups
+        ]
+        for future in futures:
+            metrics, log_text = future.result()
+            summaries.update(metrics)
             log_handler.stream.write(log_text)
             log_handler.flush()
     except BaseException:
         pool.shutdown(cancel_futures=True)
         raise
     pool.shutdown()
-    return summaries
+    return dict(sorted(summaries.items()))
 
 
 def summarize(metrics_by_seed: dict[int, dict]) -> dict:

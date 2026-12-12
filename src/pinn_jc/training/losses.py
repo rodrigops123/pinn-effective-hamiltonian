@@ -62,7 +62,11 @@ def loss_ode(H_, nn_state, dpsi_dt, time_scale: float = 1.0, reduction: str = "s
         h_psi = torch.einsum("nij,nj->ni", H_, nn_state)
     else:
         raise ValueError("H_ must have shape (D,D) or (N,D,D)")
+    return loss_residual(h_psi, dpsi_dt, time_scale, reduction)
 
+
+def loss_residual(h_psi, dpsi_dt, time_scale: float = 1.0, reduction: str = "sum"):
+    """``loss_ode`` given Hψ (N, D), e.g. from ``Hamiltonian.action``."""
     residual = dpsi_dt + 1j * float(time_scale) * h_psi
     per_component = residual.abs().mean(dim=0)
     if reduction == "mean":
@@ -85,6 +89,14 @@ def loss_norm(nn_state):
     return loss
 
 
+def diagonal_observables(operators):
+    """Return the real diagonals (K, D) of diagonal observables, else ``operators``."""
+    diagonals = torch.diagonal(operators, dim1=1, dim2=2)
+    if torch.equal(torch.diag_embed(diagonals), operators):
+        return diagonals.real
+    return operators
+
+
 def loss_data(nn_state, operators, sim_expect, indices=None):
     """MAE between predicted and simulated expectation values.
 
@@ -93,7 +105,7 @@ def loss_data(nn_state, operators, sim_expect, indices=None):
     nn_state : torch.Tensor
         (N, D) complex predicted states.
     operators : torch.Tensor
-        (K, D, D) observables.
+        (K, D, D) observables, or (K, D) diagonals of diagonal ones (faster).
     sim_expect : torch.Tensor
         (N, K) exact expectation values.
     indices : torch.Tensor, optional
@@ -107,5 +119,10 @@ def loss_data(nn_state, operators, sim_expect, indices=None):
     if indices is not None:
         nn_state = nn_state[indices]
         sim_expect = sim_expect[indices]
-    predicted = torch.einsum("ni,kij,nj->nk", nn_state.conj(), operators, nn_state).real
+    if operators.dim() == 2:
+        predicted = (nn_state.real**2 + nn_state.imag**2) @ operators.T
+    else:
+        predicted = torch.einsum(
+            "ni,kij,nj->nk", nn_state.conj(), operators, nn_state
+        ).real
     return mae(predicted, sim_expect)

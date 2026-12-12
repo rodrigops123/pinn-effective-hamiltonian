@@ -24,4 +24,5 @@ them. In the order they build on each other:
   output directory's name.
 - "Fit floor": the data loss (MAE of ⟨a†a⟩, ⟨σ+σ-⟩) a successful run reaches, about
   1–2e-3 after 50k epochs. A difference in the data below it is not resolved.
-- Total losses are compared only between runs with the same training settings.
+- Total losses are compared only between runs with the same training settings, apart
+  from the start and the loss weights (the total is unweighted).

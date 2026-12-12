@@ -33,7 +33,7 @@ class PhysicsConfig:
     params: dict[str, float]
     init_state: str
     dims: dict[str, int] = field(default_factory=lambda: {"atom": 2, "field": 2})
-    init_state_options: dict[str, float] = field(default_factory=dict)
+    init_state_options: dict[str, float | str] = field(default_factory=dict)
     learn_couplings: bool = True
     positivity: str = "softplus"
     truncation: str = "field"

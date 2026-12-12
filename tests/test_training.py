@@ -7,7 +7,12 @@ import pytest
 import torch
 
 from pinn_jc.training.config import ExperimentConfig
-from pinn_jc.training.losses import loss_data, loss_ode, state_and_time_derivative
+from pinn_jc.training.losses import (
+    diagonal_observables,
+    loss_data,
+    loss_ode,
+    state_and_time_derivative,
+)
 from pinn_jc.training.trainer import (
     build_models,
     data_indices,
@@ -291,3 +296,22 @@ def test_noise_changes_the_fit_but_not_the_initialisation():
 
     assert noisy.loss_ic[0] == pytest.approx(clean.loss_ic[0])
     assert noisy.loss_data[0] != pytest.approx(clean.loss_data[0])
+
+
+def test_loss_data_with_diagonal_observables_matches_the_matrices():
+    torch.manual_seed(0)
+    state = torch.randn(7, 3, dtype=torch.complex64)
+    matrices = torch.diag_embed(torch.rand(2, 3)).to(torch.complex64)
+    expect = torch.rand(7, 2, dtype=torch.float64)
+    diagonals = diagonal_observables(matrices)
+
+    assert diagonals.shape == (2, 3)
+    torch.testing.assert_close(
+        loss_data(state, diagonals, expect), loss_data(state, matrices, expect)
+    )
+
+
+def test_non_diagonal_observables_stay_matrices():
+    matrices = torch.ones(1, 2, 2, dtype=torch.complex64)
+
+    assert diagonal_observables(matrices) is matrices

@@ -2,8 +2,10 @@
 
 The sweep (docs/studies/rwa_sweep.md, docs/studies/final_sweep.md) trains every seed
 from two g2 starts and keeps, per seed, the run with the lower total loss
-(docs/studies/g2_start.md). Total losses are compared only between runs whose
-settings differ in nothing but the start, which ``select_starts`` checks.
+(docs/studies/g2_start.md). Candidates may also differ in the loss weights (e.g. a
+heavier ODE loss). Total losses are unweighted, so they are compared between runs whose
+settings differ in nothing but the start and the loss weights, which ``select_starts``
+checks.
 
 ``resolution_band`` gives the range of g2 the data cannot tell from the truth: the
 values whose exact trajectory stays within the PINN's fit floor of the data.
@@ -53,19 +55,25 @@ def seed_run(run_dir: Path | str, start: str, last: int = 1000) -> SeedRun:
 
 
 def _settings(config: ExperimentConfig) -> dict:
-    """Return the config without what a start may change (seed, ``coupling_init``)."""
+    """Return the config without what a candidate may change.
+
+    That is the seed, ``coupling_init`` and the loss weights (the compared total loss
+    is unweighted).
+    """
     settings = config.to_dict()
     settings["physics"] = {
         k: v for k, v in settings["physics"].items() if k != "coupling_init"
     }
     settings["training"] = {
-        k: v for k, v in settings["training"].items() if k != "seed"
+        k: v
+        for k, v in settings["training"].items()
+        if k not in ("seed", "loss_weights")
     }
     return settings
 
 
 def select_starts(starts: Mapping[str, Sequence[SeedRun]]) -> dict[int, SeedRun]:
-    """Keep, per seed, the start with the lowest total loss.
+    """Keep, per seed, the start with the lowest total (unweighted) loss.
 
     Parameters
     ----------
@@ -80,8 +88,8 @@ def select_starts(starts: Mapping[str, Sequence[SeedRun]]) -> dict[int, SeedRun]
     Raises
     ------
     ValueError
-        If two starts differ in other settings than the seed and ``coupling_init``,
-        since their total losses are then not comparable.
+        If two starts differ in other settings than the seed, ``coupling_init`` and
+        the loss weights, since their total losses are then not comparable.
     """
     runs = [run for start_runs in starts.values() for run in start_runs]
     reference = _settings(runs[0].config)
@@ -89,7 +97,7 @@ def select_starts(starts: Mapping[str, Sequence[SeedRun]]) -> dict[int, SeedRun]
         if _settings(run.config) != reference:
             raise ValueError(
                 f"start {run.start!r} (seed {run.seed}) differs from start "
-                f"{runs[0].start!r} in more than the seed and coupling_init"
+                f"{runs[0].start!r} in more than the seed, coupling_init and loss weights"
             )
     by_seed: dict[int, list[SeedRun]] = {}
     for run in runs:

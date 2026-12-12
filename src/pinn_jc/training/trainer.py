@@ -21,10 +21,11 @@ from pinn_jc.reproducibility import set_seed
 from pinn_jc.training.config import ExperimentConfig, ModelConfig
 from pinn_jc.training.history import TrainingHistory, TrainingResult
 from pinn_jc.training.losses import (
+    diagonal_observables,
     loss_data,
     loss_ic,
     loss_norm,
-    loss_ode,
+    loss_residual,
     state_and_time_derivative,
 )
 
@@ -205,11 +206,8 @@ def train(config: ExperimentConfig) -> TrainingResult:
     hamiltonian = Hamiltonian(
         physics.picture, physics.dims, truncation=physics.truncation
     )
-    fixed_hamiltonian = None
-    if couplings is None:
-        fixed_hamiltonian = hamiltonian.to_torch(
-            physics.params, time=time_train.detach()
-        )
+    apply_hamiltonian = hamiltonian.action(physics.params, time_train)
+    observables = diagonal_observables(data.observables)
 
     weights = training.loss_weights
     history = TrainingHistory()
@@ -224,17 +222,7 @@ def train(config: ExperimentConfig) -> TrainingResult:
             window_indices = indices[indices < n_active]
 
         nn_state, dpsi_dt = state_and_time_derivative(state, network_time[window])
-        if couplings is None:
-            H_ = fixed_hamiltonian
-            if H_.dim() == 3:
-                H_ = H_[window]
-        else:
-            coupling_strength = couplings()
-            H_ = hamiltonian.to_torch(
-                physics.params,
-                couplings=coupling_strength,
-                time=time_train.detach()[window],
-            )
+        coupling_strength = None if couplings is None else couplings()
 
         loss_ic_value = loss_ic(nn_state, sim_state)
         loss_norm_value = loss_norm(nn_state)
@@ -242,11 +230,10 @@ def train(config: ExperimentConfig) -> TrainingResult:
             loss_data_value = nn_state.real.sum() * 0.0
         else:
             loss_data_value = loss_data(
-                nn_state, data.observables, sim_expect[window], window_indices
+                nn_state, observables, sim_expect[window], window_indices
             )
-        loss_ode_value = loss_ode(
-            H_,
-            nn_state,
+        loss_ode_value = loss_residual(
+            apply_hamiltonian(nn_state, coupling_strength),
             dpsi_dt,
             time_scale=time_scale,
             reduction=training.ode_reduction,
