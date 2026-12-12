@@ -92,8 +92,10 @@ uv run python scripts/run_configs.py configs/final              # every config i
 uv run python scripts/run_configs.py configs/final --cores 10   # leave the rest of the machine free
 ```
 
-`run_configs.py` trains each config with one worker per seed and starts configs,
-longest first, while enough of `--cores` (default: all) are free. A config that already
+`run_configs.py` trains each config in one single-threaded process (all its seeds in
+one batch; `--workers N` for N processes per config) and starts configs, longest first
+by an estimate of their time (`epoch_cost`), while enough of `--cores` (default: all)
+are free. A config that already
 has a finished run (one with `summary.json`) of the current commit is skipped, so an
 interrupted batch resumes with the same command. `--epochs`, `--seeds` and `--output`
 pass through to `train.py`; use a separate `--output` for quick checks, or the skip

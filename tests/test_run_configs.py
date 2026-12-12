@@ -1,5 +1,6 @@
 import importlib.util
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,20 +33,38 @@ def test_collect_configs_expands_directories_and_drops_repeats(tmp_path):
     assert run_configs.collect_configs([tmp_path, b]) == [b, a]
 
 
-def test_plan_jobs_caps_cores_and_puts_the_most_expensive_first(tmp_path):
+def test_plan_jobs_puts_the_most_expensive_first(tmp_path):
     short = _write_config(tmp_path, "short", 100, [1, 2, 3, 4])
     long = _write_config(tmp_path, "long", 300, [1, 2])
-    rounds = _write_config(tmp_path, "rounds", 100, list(range(10)))
+    many = _write_config(tmp_path, "many", 100, list(range(10)))
 
-    jobs = run_configs.plan_jobs([short, long, rounds], cores=5)
+    jobs = run_configs.plan_jobs([short, long, many], cores=5)
 
-    assert [(job.name, job.cores, job.cost) for job in jobs] == [
-        ("long", 2, 300),
-        ("rounds", 5, 200),
-        ("short", 4, 100),
+    assert [(job.name, job.cores) for job in jobs] == [
+        ("many", 1),
+        ("long", 1),
+        ("short", 1),
     ]
-    workers = run_configs.plan_jobs([short], cores=8, workers=3, epochs=7)
-    assert (workers[0].cores, workers[0].cost) == (3, 14)
+    per_run_epoch = jobs[0].cost / (100 * 10)
+    assert [job.cost / per_run_epoch for job in jobs] == pytest.approx([1000, 600, 400])
+
+
+def test_plan_jobs_caps_the_cores_and_counts_rounds(tmp_path):
+    short = _write_config(tmp_path, "short", 100, [1, 2, 3, 4])
+
+    (one,) = run_configs.plan_jobs([short], cores=8, epochs=7)
+    (three,) = run_configs.plan_jobs([short], cores=8, workers=3, epochs=7)
+    (capped,) = run_configs.plan_jobs([short], cores=2, workers=3)
+
+    assert (one.cores, three.cores, capped.cores) == (1, 3, 2)
+    assert three.cost == pytest.approx(one.cost / 2)  # 2 rounds instead of 4
+
+
+def test_epoch_cost_grows_with_the_grid_and_the_dimension(tmp_path):
+    config = load_experiment(_write_config(tmp_path, "a", 10, [1])).config
+    finer = replace(config, data=replace(config.data, n_time_steps=2000))
+
+    assert run_configs.epoch_cost(finer) > 3 * run_configs.epoch_cost(config)
 
 
 def test_finished_runs_needs_the_commit_and_a_summary(tmp_path):

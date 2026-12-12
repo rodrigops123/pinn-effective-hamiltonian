@@ -5,9 +5,11 @@ Usage:
     uv run python scripts/run_configs.py configs/final/final_rabi_w5.yaml configs/final/final_jc_w5.yaml --cores 10
     uv run python scripts/run_configs.py configs/final --epochs 200 --seeds 1 2 --output saved_artifacts/smoke
 
-Each config runs as ``scripts/train.py <config> --workers W`` on W cores, W being its
-number of seeds (or ``--workers``, at most the seeds). Configs start longest first,
-by epochs times rounds of seeds, whenever enough of the ``--cores`` are free. A config
+Each config runs as ``scripts/train.py <config> --workers W`` on W cores, W = 1 by
+default (``--workers``, at most the seeds): one single-threaded process that trains
+the config's seeds as one batch (see ``pinn_jc.experiments``), which gets more out of
+a core than one process per seed. Configs start longest first, by their estimated
+time (``estimated_cost``), whenever enough of the ``--cores`` are free. A config
 is skipped when ``<output>/<name>/`` already holds a finished run (one with
 ``summary.json``) of the current commit, so an interrupted batch resumes with the same
 command; unfinished run directories are left as they are. The output of each config
@@ -36,7 +38,24 @@ class Job:
     path: Path
     name: str
     cores: int
-    cost: int
+    cost: float
+
+
+def epoch_cost(config) -> float:
+    """Estimated milliseconds of one epoch of one run, on one thread.
+
+    Fitted to batched runs of 10 seeds on an M3 Pro core (2.3–11 ms for 500–2001
+    time points and Hilbert dimensions 10–80): 0.04 + 4.1e-3 N + 4.8e-5 N D, for N
+    time points and Hilbert dimension D. Only the ordering of the jobs uses it.
+    """
+    n, d = config.data.n_time_steps, config.physics.hilbert_dim
+    return 0.04 + 4.1e-3 * n + 4.8e-5 * n * d
+
+
+def estimated_cost(experiment, cores: int) -> float:
+    """Estimated milliseconds of an experiment on ``cores`` cores (one per batch)."""
+    rounds = math.ceil(len(experiment.seeds) / cores)
+    return experiment.config.training.epochs * rounds * epoch_cost(experiment.config)
 
 
 def collect_configs(paths) -> list[Path]:
@@ -48,15 +67,13 @@ def collect_configs(paths) -> list[Path]:
     return configs
 
 
-def plan_jobs(configs, cores: int, workers=None, epochs=None, seeds=None) -> list[Job]:
+def plan_jobs(configs, cores: int, workers=1, epochs=None, seeds=None) -> list[Job]:
     """One job per config, most expensive first (ties keep the given order)."""
     jobs = []
     for path in configs:
         experiment = load_experiment(path).with_overrides(epochs, seeds)
-        n_seeds = len(experiment.seeds)
-        job_cores = min(workers or n_seeds, n_seeds, cores)
-        rounds = math.ceil(n_seeds / job_cores)
-        cost = experiment.config.training.epochs * rounds
+        job_cores = min(workers, len(experiment.seeds), cores)
+        cost = estimated_cost(experiment, job_cores)
         jobs.append(Job(Path(path), experiment.name, job_cores, cost))
     return sorted(jobs, key=lambda job: -job.cost)
 
@@ -134,7 +151,10 @@ def main() -> None:
         "--cores", type=int, default=os.cpu_count(), help="cores to fill (default: all)"
     )
     parser.add_argument(
-        "--workers", type=int, help="seeds trained at once per config (default: all)"
+        "--workers",
+        type=int,
+        default=1,
+        help="processes (cores) per config, each training a batch of its seeds",
     )
     parser.add_argument("--epochs", type=int, help="override the number of epochs")
     parser.add_argument("--seeds", type=int, nargs="+", help="override the seeds")
