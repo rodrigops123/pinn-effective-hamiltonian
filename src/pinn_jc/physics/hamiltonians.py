@@ -275,6 +275,20 @@ class Hamiltonian:
             hamiltonian = value if hamiltonian is None else hamiltonian + value
         return hamiltonian
 
+    def action(
+        self, params: Parameters, time: torch.Tensor | None = None
+    ) -> "HamiltonianAction":
+        """Return the map (ψ, couplings) -> Hψ on the given times, without building H.
+
+        Parameters
+        ----------
+        params : Mapping[str, float]
+            As in ``to_torch``.
+        time : torch.Tensor, optional
+            (N, 1) physical times; required for time-dependent pictures.
+        """
+        return HamiltonianAction(self, params, time)
+
     def _learned_couplings(self, couplings: torch.Tensor | None) -> dict:
         if couplings is None:
             return {}
@@ -296,3 +310,73 @@ class Hamiltonian:
         if coefficient not in params:
             raise ValueError(f"missing Hamiltonian parameter {coefficient!r}")
         return params[coefficient]
+
+
+class HamiltonianAction:
+    """Hψ along a trajectory, from ``Hamiltonian.action``.
+
+    Equivalent to applying ``Hamiltonian.to_torch``, at O(N D) instead of O(N D²)
+    cost: the operators have at most one nonzero entry per row (except
+    ``two_photon``, applied as a matrix), so each acts on ψ by picking and scaling
+    components. The phases of the terms are computed once.
+    """
+
+    def __init__(
+        self,
+        hamiltonian: Hamiltonian,
+        params: Parameters,
+        time: torch.Tensor | None = None,
+    ):
+        if hamiltonian.time_dependent:
+            if time is None:
+                raise ValueError(
+                    f"picture {hamiltonian.picture.name!r} needs the time grid"
+                )
+            time = time.detach().to(dtype=torch.float32, device=hamiltonian.device)
+            time = time.view(-1, 1)
+        self._hamiltonian = hamiltonian
+        self._params = params
+        self._terms = []  # (coefficient, operator on ψ, phases or None)
+        for term in hamiltonian.picture.terms:
+            phases = None
+            if term.frequency is not None:
+                phases = torch.exp(1j * term.frequency(params) * time)
+                phases = phases.to(torch.complex64)
+            apply = _row_operator(hamiltonian._torch_operators[term.operator])
+            self._terms.append((term.coefficient, apply, phases))
+
+    def __call__(
+        self, psi: torch.Tensor, couplings: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """Apply H to a trajectory.
+
+        Parameters
+        ----------
+        psi : torch.Tensor
+            (n, D) complex states at the first n times of the grid.
+        couplings : torch.Tensor, optional
+            Learnable coefficients, as in ``Hamiltonian.to_torch``.
+
+        Returns
+        -------
+        torch.Tensor
+            (n, D) complex, row k being H(t_k) ψ(t_k).
+        """
+        learned = self._hamiltonian._learned_couplings(couplings)
+        total = None
+        for name, apply, phases in self._terms:
+            coefficient = self._hamiltonian._coefficient(name, self._params, learned)
+            value = coefficient * apply(psi)
+            if phases is not None:
+                value = phases[: len(psi)] * value
+            total = value if total is None else total + value
+        return total
+
+
+def _row_operator(matrix: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
+    """Return the map ψ -> Oψ over the rows of ψ, sparse when O allows it."""
+    if (matrix != 0).sum(dim=1).max() > 1:
+        return lambda psi: psi @ matrix.T
+    columns = matrix.abs().argmax(dim=1)
+    values = matrix.gather(1, columns[:, None])[:, 0]
+    return lambda psi: values * psi[:, columns]
