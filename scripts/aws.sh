@@ -21,6 +21,7 @@
 # Settings, as environment variables:
 #   PINN_AWS_REGION   region                          (us-east-2)
 #   PINN_AWS_TYPE     instance type                   (c7a.24xlarge: 96 vCPU, x86)
+#   PINN_AWS_ZONE     availability zone, e.g. us-east-2b for hpc7a (any)
 #   PINN_AWS_SPOT     1 for a spot instance: cheaper, may be stopped by AWS  (0)
 #   PINN_AWS_KEY      SSH private key; its .pub is imported   (~/.ssh/id_rsa)
 #   PINN_AWS_DISK_GB  disk size                       (30)
@@ -33,6 +34,7 @@ set -euo pipefail
 
 REGION=${PINN_AWS_REGION:-us-east-2}
 TYPE=${PINN_AWS_TYPE:-c7a.24xlarge}
+ZONE=${PINN_AWS_ZONE:-}
 SPOT=${PINN_AWS_SPOT:-0}
 KEY=${PINN_AWS_KEY:-$HOME/.ssh/id_rsa}
 DISK_GB=${PINN_AWS_DISK_GB:-30}
@@ -183,6 +185,14 @@ cmd_up() {
     arm64) ami_arch=arm64 ;;
     *) die "unsupported architecture of $TYPE: $arch" ;;
   esac
+  local placement=() subnet
+  if [ -n "$ZONE" ]; then
+    # The default VPC's subnet in that zone (the security group is in the default VPC).
+    subnet=$(awsr ec2 describe-subnets --filters "Name=availability-zone,Values=$ZONE" \
+      "Name=default-for-az,Values=true" --query 'Subnets[0].SubnetId')
+    [ "$subnet" != None ] || die "no default subnet in zone $ZONE"
+    placement=(--subnet-id "$subnet")
+  fi
   local market=()
   if [ "$SPOT" = 1 ]; then
     market=(--instance-market-options
@@ -195,10 +205,10 @@ cmd_up() {
     --block-device-mappings "DeviceName=/dev/sda1,Ebs={VolumeSize=$DISK_GB,VolumeType=gp3,DeleteOnTermination=true}" \
     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$TAG}]" \
     --instance-initiated-shutdown-behavior stop \
-    ${market[@]+"${market[@]}"} \
+    ${placement[@]+"${placement[@]}"} ${market[@]+"${market[@]}"} \
     --query 'Instances[0].InstanceId')
   trap 'echo "warning: machine $ID is still running and billing: scripts/aws.sh down" >&2' EXIT
-  echo "launched $ID ($TYPE in $REGION), waiting for it to boot..."
+  echo "launched $ID ($TYPE in ${ZONE:-$REGION}), waiting for it to boot..."
   awsr ec2 wait instance-running --instance-ids "$ID"
   require_instance
   wait_for_ssh

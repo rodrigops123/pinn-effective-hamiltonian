@@ -47,12 +47,23 @@ per epoch, and the other experiments 5–20% faster.
 ```bash
 uv run python scripts/train.py configs/atom_fock.yaml                       # every seed
 uv run python scripts/train.py configs/atom_fock.yaml --epochs 200 --seeds 42 --allow-dirty   # quick check
-uv run python scripts/train.py configs/atom_coherent.yaml --workers 5      # 5 seeds at a time
+uv run python scripts/train.py configs/atom_coherent.yaml --workers 5      # 5 processes
 ```
 
-`--workers N` trains N seeds at once, each in its own process on one thread; a seed gives
-the same result as when trained alone. On an M3 Pro (5 performance + 6 efficiency
-cores), throughput stops growing at about 5–8 workers, roughly 3.5× a single process.
+The seeds of a config train together as one batched model (`pinn_jc.training.batched`):
+one stacked network evaluates the real and imaginary parts of every seed's state, and
+its time derivative, in one pass per epoch. Each seed keeps its own initialisation,
+losses and Adam updates, so the runs are those of training each seed alone up to
+rounding; training amplifies rounding, so individual runs drift apart from unbatched
+ones after a few hundred epochs (as runs on different machines do). On one thread this
+is 1.5–3× faster per run than one seed after another; `meta.json` records
+`"batched": true` and each seed's `metrics.json` its `batch_size`. Configs that differ
+across seeds in more than the seed, hold out a validation window, fix the couplings,
+or use dropout or a hard initial condition train one seed at a time; `--no-batch`
+forces that.
+
+`--workers N` splits the seeds into N groups, each trained in its own process on one
+thread. A batch gives the same result whichever group it trains in.
 
 Each run writes `saved_artifacts/runs/<name>/<UTC timestamp>_<commit>/`:
 
@@ -81,8 +92,10 @@ uv run python scripts/run_configs.py configs/final              # every config i
 uv run python scripts/run_configs.py configs/final --cores 10   # leave the rest of the machine free
 ```
 
-`run_configs.py` trains each config with one worker per seed and starts configs,
-longest first, while enough of `--cores` (default: all) are free. A config that already
+`run_configs.py` trains each config in one single-threaded process (all its seeds in
+one batch; `--workers N` for N processes per config) and starts configs, longest first
+by an estimate of their time (`epoch_cost`), while enough of `--cores` (default: all)
+are free. A config that already
 has a finished run (one with `summary.json`) of the current commit is skipped, so an
 interrupted batch resumes with the same command. `--epochs`, `--seeds` and `--output`
 pass through to `train.py`; use a separate `--output` for quick checks, or the skip
@@ -113,8 +126,10 @@ itself when the batch ends: compute billing ends, and the disk with the results 
 (a few cents a day) until `start` and `down`. `down` copies `saved_artifacts/` into the
 main checkout (`fetch` does only that), then terminates, which deletes the disk; it
 refuses while a batch runs. Settings are environment variables (`PINN_AWS_TYPE`,
-`PINN_AWS_REGION`, `PINN_AWS_SPOT=1` for a cheaper interruptible spot machine, which has
-its own quota and can be blocked by an organization policy; see the script header).
+`PINN_AWS_REGION`, `PINN_AWS_ZONE` for a type offered in one zone only, e.g.
+`PINN_AWS_TYPE=hpc7a.96xlarge PINN_AWS_ZONE=us-east-2b` (its own "HPC" vCPU quota),
+`PINN_AWS_SPOT=1` for a cheaper interruptible spot machine, which has its own quota and
+can be blocked by an organization policy; see the script header).
 Results from a different CPU are not bit-identical to the same seeds on another
 machine, so run a whole study on one platform.
 
