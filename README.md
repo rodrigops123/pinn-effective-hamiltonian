@@ -126,8 +126,10 @@ itself when the batch ends: compute billing ends, and the disk with the results 
 (a few cents a day) until `start` and `down`. `down` copies `saved_artifacts/` into the
 main checkout (`fetch` does only that), then terminates, which deletes the disk; it
 refuses while a batch runs. Settings are environment variables (`PINN_AWS_TYPE`,
-`PINN_AWS_REGION`, `PINN_AWS_SPOT=1` for a cheaper interruptible spot machine, which has
-its own quota and can be blocked by an organization policy; see the script header).
+`PINN_AWS_REGION`, `PINN_AWS_ZONE` for a type offered in one zone only, e.g.
+`PINN_AWS_TYPE=hpc7a.96xlarge PINN_AWS_ZONE=us-east-2b` (its own "HPC" vCPU quota),
+`PINN_AWS_SPOT=1` for a cheaper interruptible spot machine, which has its own quota and
+can be blocked by an organization policy; see the script header).
 Results from a different CPU are not bit-identical to the same seeds on another
 machine, so run a whole study on one platform.
 
