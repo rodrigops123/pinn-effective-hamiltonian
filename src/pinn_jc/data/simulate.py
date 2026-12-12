@@ -14,6 +14,9 @@ from pinn_jc.physics.operators import observables
 from pinn_jc.physics.states import initial_state
 from pinn_jc.settings import DEVICE
 
+# QuTiP's defaults (rtol 1e-6) err by up to 2e-3 in <a†a> for |α = 2> at ω = 100.
+SOLVER_TOLERANCES = {"atol": 1e-12, "rtol": 1e-10, "nsteps": 100_000}
+
 
 @dataclass(frozen=True)
 class SimulationData:
@@ -113,7 +116,7 @@ def simulate(
         initial_state(init_state, dims, **(init_state_options or {})),
         times,
         e_ops=measured,
-        options={"store_states": True},
+        options={"store_states": True, **SOLVER_TOLERANCES},
     )
 
     states = np.array(

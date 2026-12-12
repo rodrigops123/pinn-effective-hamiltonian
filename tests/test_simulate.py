@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from pinn_jc.data.simulate import simulate
-from pinn_jc.physics import Frame
+from pinn_jc.physics import Frame, Hamiltonian, initial_state
 
 DIMS = {"atom": 2, "field": 3}
 
@@ -76,3 +76,25 @@ def test_detuned_interaction_picture_is_rejected():
 def test_unknown_frame_is_rejected():
     with pytest.raises(ValueError, match="'heisenberg' is not a valid Frame"):
         simulate({"wc": 1.0, "wa": 1.0, "g1": 0.5}, 1.0, 5, "fock", frame="heisenberg")
+
+
+def test_large_field_expectations_match_exact_diagonalisation():
+    """QuTiP's default tolerances err by up to 3e-4 here, and 2e-3 at ω = 100."""
+    params = {"wc": 20.0, "wa": 20.0, "g1": 1.0, "g2": 1.0}
+    dims = {"atom": 2, "field": 16}
+    options = {"alpha": 2.0, "atom": "e"}
+    data = simulate(
+        params, 5 * np.pi, 200, "coherent", "rabi2_ip", dims, init_state_options=options
+    )
+
+    energies, vectors = np.linalg.eigh(
+        Hamiltonian("rabi2", dims).to_qobj(params).full()
+    )
+    psi0 = vectors.conj().T @ initial_state("coherent", dims, **options).full().ravel()
+    phases = np.exp(-1j * np.outer(np.linspace(0, 5 * np.pi, 200), energies))
+    populations = np.abs((phases * psi0) @ vectors.T) ** 2
+    diagonals = np.diagonal(data.observables.numpy().real, axis1=1, axis2=2)
+
+    np.testing.assert_allclose(
+        data.expectations.numpy(), populations @ diagonals.T, atol=1e-5
+    )
