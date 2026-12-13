@@ -247,6 +247,7 @@ configs/reproduction/        reruns of the legacy experiments
 configs/rwa_sweep/           Rabi vs JC across g/ω, including g = ω (docs/studies/rwa_sweep.md)
 configs/final/               the sweep with 10 seeds and two g2 starts (docs/studies/final_sweep.md)
 configs/final_noise/         the final sweep with measurement noise σ = 0.01 (noise seeds 0–2 at ω = 10, 15; docs/studies/noise_sweep_basins.md)
+configs/initial_states/      the final sweep from other initial states, |e,n⟩, |g,n⟩, |g,α⟩, |e,α⟩ (docs/studies/initial_states_protocol.md)
 configs/g2_basins/           Rabi data at ω = 10, 15 with g2 started at 0.05–1.5 (docs/studies/noise_sweep_basins.md)
 docs/studies/                study reports (index in docs/studies/README.md)
 scripts/
