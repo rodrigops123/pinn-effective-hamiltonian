@@ -20,12 +20,22 @@ same as without the interruption.
 
 import argparse
 import logging
+import resource
 import sys
 
 from pinn_jc.experiments import DirtyWorkingTreeError, load_experiment, run_experiment
 from pinn_jc.training import checkpoint
 
 STOPPED = 75  # EX_TEMPFAIL: stopped on request, resume with the same command
+
+
+def peak_memory_mb() -> float:
+    """Peak resident memory of this process and its finished children, in MB."""
+    peak = max(
+        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+    )
+    return peak / 2**20 if sys.platform == "darwin" else peak / 2**10  # bytes / KiB
 
 
 def main() -> None:
@@ -89,7 +99,9 @@ def main() -> None:
         sys.exit(f"error: {error}")
     except checkpoint.TrainingStopped as error:
         print(f"{experiment.name}: {error}; run the same command to resume")
+        print(f"peak memory {peak_memory_mb():.0f} MB")
         sys.exit(STOPPED)
+    print(f"peak memory {peak_memory_mb():.0f} MB", file=sys.stderr)
     print(out_dir)
 
 
