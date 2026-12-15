@@ -51,8 +51,13 @@ CANDIDATES = (
 
 
 def latest_output(experiment_dir: Path) -> Path:
-    """Return the latest output directory of an experiment."""
-    outputs = sorted(p for p in experiment_dir.iterdir() if (p / "meta.json").exists())
+    """Return the latest finished output directory (with summary.json) of an experiment.
+
+    Unfinished ones, e.g. a run waiting to resume from its checkpoint, are ignored.
+    """
+    outputs = sorted(
+        p for p in experiment_dir.iterdir() if (p / "summary.json").exists()
+    )
     if not outputs:
         raise SystemExit(f"no runs found in {experiment_dir}")
     return outputs[-1]

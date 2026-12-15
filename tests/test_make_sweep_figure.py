@@ -76,3 +76,15 @@ def test_groups_the_ode_weight_candidates(runs):
             "states_e0_rabi_w10_init005_ode5",
         )
     ]
+
+
+def test_latest_output_ignores_unfinished_runs(tmp_path):
+    for name, files in [
+        ("20260101T000000Z_abcdef1", ("meta.json", "summary.json")),
+        ("20260102T000000Z_abcdef1", ("experiment.yaml",)),
+    ]:
+        (tmp_path / name).mkdir()
+        for file in files:
+            (tmp_path / name / file).write_text("{}")
+
+    assert make_sweep_figure.latest_output(tmp_path).name == "20260101T000000Z_abcdef1"
