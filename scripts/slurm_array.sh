@@ -18,6 +18,7 @@
 #SBATCH --requeue
 #SBATCH --signal=B:TERM@120
 #SBATCH --output=saved_artifacts/slurm/logs/%A_%a.out
+#SBATCH --open-mode=append
 
 set -uo pipefail
 

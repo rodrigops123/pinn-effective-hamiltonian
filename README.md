@@ -65,6 +65,16 @@ forces that.
 `--workers N` splits the seeds into N groups, each trained in its own process on one
 thread. A batch gives the same result whichever group it trains in.
 
+Batched training saves a checkpoint every 15 minutes of wall time (`--checkpoint-every`
+seconds) under `saved_artifacts/checkpoints/` (`--checkpoint-dir`; `--no-checkpoint`
+turns them off), and on SIGTERM or Ctrl-C, after which `train.py` exits with status 75.
+Running the same command again resumes the run into the same run directory, and the
+result is bit-identical to an uninterrupted run on the same machine (tested); a
+checkpoint of other settings or another commit is refused. `meta.json` lists the
+resumes (`resumed_utc`), and each `elapsed_seconds` sums the sessions. Checkpoints are
+deleted when the run finishes. A run waiting to resume has no `meta.json` or
+`summary.json`, so the analysis scripts skip it.
+
 Each run writes `saved_artifacts/runs/<name>/<UTC timestamp>_<commit>/`:
 
 ```
@@ -100,7 +110,41 @@ has a finished run (one with `summary.json`) of the current commit is skipped, s
 interrupted batch resumes with the same command. `--epochs`, `--seeds` and `--output`
 pass through to `train.py`; use a separate `--output` for quick checks, or the skip
 check will treat them as finished runs. Per-config logs go to
-`saved_artifacts/run_logs/`.
+`saved_artifacts/run_logs/`. `--manifest FILE` runs nothing: it writes the `train.py`
+arguments of every config still to train, one line each, longest first (for
+`scripts/slurm_array.sh`).
+
+## Running on a Slurm cluster
+
+`scripts/cluster.sh` runs batches as a Slurm job array on a cluster reached by SSH,
+driven from your computer. You need key-based SSH access (set `PINN_CLUSTER_HOST` to
+the destination, e.g. a `Host` of `~/.ssh/config`), internet access from the cluster
+(GitHub, PyPI, astral.sh) and the commit to run pushed to GitHub. Nothing is installed
+system-wide: uv goes to `~/.local/bin` and the environment to the clone's `.venv`
+(default clone `~/projects/pinn-effective-hamiltonian`, `PINN_CLUSTER_DIR`).
+
+```bash
+export PINN_CLUSTER_HOST=<ssh destination>
+scripts/cluster.sh up experiments/initial-states   # clone at that commit, uv sync, tests in a Slurm job
+scripts/cluster.sh submit configs/initial_states   # one array task per unfinished config, 16 at a time
+scripts/cluster.sh status                          # progress, our tasks, failures, other users, load
+scripts/cluster.sh log [task]                      # running tasks' last lines, or follow one task
+scripts/cluster.sh fetch                           # copy saved_artifacts/ here (do it daily)
+scripts/cluster.sh cancel                          # stop; running tasks save a checkpoint
+scripts/cluster.sh resume                          # after cancel or an outage: submit the rest again
+```
+
+Each array task (`scripts/slurm_array.sh`) trains one config on one core and one thread,
+from a manifest written by `run_configs.py --manifest`; at most 16 tasks run at once,
+the share agreed with the group. Its log, `saved_artifacts/slurm/logs/<job>_<task>.out`
+on the cluster, ends with the peak memory and `EXIT <status>` (75: stopped with a
+checkpoint). Slurm's SIGTERM (`cancel`, a requeue) makes the task save a checkpoint
+first; after a power cut a task loses at most the 15 minutes since its last one.
+`resume` rebuilds the manifest at the cluster's commit (finished configs are skipped,
+checkpointed ones continue) and submits it again; it and `up` refuse while any of our
+tasks is queued, so no config ever runs twice at once. The cluster's storage is not a
+backup: the fetched copy is the copy of record. `PINN_CLUSTER_Q`, the ratio of cluster
+to M3 Pro core time from a benchmark, makes `status` print an ETA.
 
 ## Running on AWS
 
@@ -254,6 +298,8 @@ scripts/
     train.py                 train an experiment, once per seed
     run_configs.py           train many configs at once, skipping finished ones
     aws.sh                   run batches on an AWS EC2 machine
+    cluster.sh               run batches as a Slurm job array over SSH
+    slurm_array.sh           one array task: train one config of a manifest
     make_figures.py          render the figures of saved runs
     migrate_pickles.py       convert result pickles of earlier code versions
     summarize_runs.py        per-seed couplings, losses and fidelity (the study tables)
@@ -266,7 +312,7 @@ src/pinn_jc/
     physics/                 operators, Hamiltonian registry, initial states, frames
     data/simulate.py         exact QuTiP solutions in a requested frame
     models/                  MLP, complex state network, learnable couplings
-    training/                experiment config, losses, training loop, history
+    training/                experiment config, losses, training loop, checkpoints, history
     experiments.py           experiment files and the multi-seed runner
     evaluation.py            predictions vs exact solution, in the training frame
     sweep.py                 two-start selection and g2 resolution band of the sweep

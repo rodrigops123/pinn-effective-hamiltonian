@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Run experiments on a Slurm cluster as a job array, driven from this computer by SSH.
+#
+#   scripts/cluster.sh up [ref]        clone or update the repository on the cluster at
+#                                      ref (default HEAD, must be pushed), uv sync, run
+#                                      the tests in a Slurm job; refused while our array
+#                                      runs
+#   scripts/cluster.sh submit <configs...> [--epochs N] [--seeds S...] [--output DIR]
+#                                      one array task per config not yet finished at the
+#                                      cluster's commit (run_configs.py --manifest),
+#                                      longest first, at most 16 at a time
+#   scripts/cluster.sh status          progress, our tasks, failures, other users, load
+#   scripts/cluster.sh log [task]      last line of each running task's log, or follow
+#                                      the log of one array task
+#   scripts/cluster.sh fetch           copy saved_artifacts/ (not checkpoints) into the
+#                                      main checkout here: the copy of record
+#   scripts/cluster.sh cancel          stop our array; running tasks save a checkpoint
+#   scripts/cluster.sh resume          submit the last submission again: finished
+#                                      configs are skipped, checkpointed ones resume;
+#                                      refused while any of our tasks is queued
+#   scripts/cluster.sh ssh             shell on the cluster, in the repository
+#
+# Settings, as environment variables:
+#   PINN_CLUSTER_HOST   SSH destination, e.g. a Host of ~/.ssh/config (required)
+#   PINN_CLUSTER_DIR    clone on the cluster, from the home directory
+#                       (projects/pinn-effective-hamiltonian)
+#   PINN_CLUSTER_Q      cluster core time / M3 Pro core time, for the ETA in status
+#
+# Training saves a checkpoint every 15 minutes and on SIGTERM, so after an outage
+# `resume` loses at most that much per running task. Nothing is installed system-wide:
+# uv goes to ~/.local/bin and the environment to the clone's .venv.
+
+set -euo pipefail
+
+HOST=${PINN_CLUSTER_HOST:-}
+REMOTE_DIR=${PINN_CLUSTER_DIR:-projects/pinn-effective-hamiltonian}
+Q=${PINN_CLUSTER_Q:-}
+MAX_TASKS=16 # cores agreed with the group; do not raise
+JOB_NAME=pinn-sweep
+SLURM_DIR=saved_artifacts/slurm
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+remote() { ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$HOST" "$@"; }
+
+# Runs a bash script from stdin in the clone, with the given arguments.
+remote_script() { remote bash -s -- "$REMOTE_DIR" "$JOB_NAME" "$SLURM_DIR" "$MAX_TASKS" "$@"; }
+
+# Full hash of a ref of the current repository, which must be on GitHub.
+pushed_commit() {
+  local sha
+  sha=$(git rev-parse --verify --quiet "$1^{commit}") || die "unknown ref: $1"
+  git fetch -q origin
+  [ -n "$(git branch -r --contains "$sha")" ] ||
+    die "commit ${sha:0:7} is not on GitHub: push its branch first (git push -u origin <branch>)"
+  echo "$sha"
+}
+
+our_tasks() { remote "squeue -h -u \$USER -n $JOB_NAME -r | wc -l" | tr -d ' '; }
+
+refuse_while_queued() {
+  local n
+  n=$(our_tasks)
+  [ "$n" = 0 ] || die "$n of our array tasks are still queued or running (status; cancel)"
+}
+
+cmd_up() {
+  local sha
+  refuse_while_queued
+  sha=$(pushed_commit "${1:-HEAD}")
+  remote_script "$(git remote get-url origin)" "$sha" <<'EOF'
+set -euo pipefail
+dir=$1 url=$5 sha=$6
+[ -x ~/.local/bin/uv ] || curl -LsSf https://astral.sh/uv/install.sh |
+  env UV_NO_MODIFY_PATH=1 sh >/dev/null
+export PATH=$HOME/.local/bin:$PATH
+mkdir -p "$(dirname "$dir")"
+[ -d "$dir" ] || git clone -q "$url" "$dir"
+cd "$dir"
+[ -z "$(git status --porcelain --untracked-files=no)" ] ||
+  { echo "error: the clone has local changes"; exit 1; }
+git fetch -q origin
+git checkout -q --detach "$sha"
+uv sync -q --frozen --all-groups
+echo "checked out $(git log -1 --format='%h %s')"
+echo "running the tests in a Slurm job..."
+if srun -J pinn-tests -c 4 --time=00:30:00 env OMP_NUM_THREADS=4 .venv/bin/pytest -q -p no:cacheprovider | tail -n 15; then
+  echo "tests passed"
+else
+  echo "WARNING: tests failed on the cluster; known: the golden files are bit-exact on the Mac only. Check which before trusting results."
+fi
+EOF
+}
+
+# submit_manifest <run_configs.py arguments...>: manifest, then the array.
+submit_manifest() {
+  remote_script "$@" <<'EOF'
+set -euo pipefail
+dir=$1 job=$2 slurm=$3 max=$4
+shift 4
+cd "$dir"
+mkdir -p "$slurm/logs"
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+manifest=$slurm/manifest_$stamp.txt
+.venv/bin/python scripts/run_configs.py "$@" --manifest "$manifest"
+n=$(wc -l < "$manifest")
+printf '%q ' "$@" > "$slurm/last_submit"
+if [ "$n" = 0 ]; then
+  echo "nothing to train"
+  exit 0
+fi
+id=$(sbatch --parsable --array=0-$((n - 1))%$max scripts/slurm_array.sh "$manifest")
+echo "$id $manifest" > "$slurm/last_job"
+echo "submitted job $id: $n tasks, at most $max at a time, commit $(git rev-parse --short HEAD)"
+echo "logs: $dir/$slurm/logs/${id}_<task>.out"
+EOF
+}
+
+cmd_submit() {
+  [ $# -gt 0 ] || die "usage: scripts/cluster.sh submit <configs or directories...> [--epochs N] [--seeds S...] [--output DIR]"
+  refuse_while_queued
+  submit_manifest "$@"
+}
+
+cmd_resume() {
+  local args
+  refuse_while_queued
+  args=$(remote "cat $REMOTE_DIR/$SLURM_DIR/last_submit 2>/dev/null") ||
+    die "nothing submitted yet"
+  echo "resubmitting: $args"
+  eval "submit_manifest $args"
+}
+
+cmd_status() {
+  remote_script "$Q" <<'EOF'
+set -uo pipefail
+dir=$1 job=$2 slurm=$3 max=$4 q=$5
+cd "$dir" || { echo "no clone at ~/$dir (scripts/cluster.sh up)"; exit 1; }
+echo "commit $(git log -1 --format='%h %s')"
+if [ -f "$slurm/last_submit" ]; then
+  eval "args=($(cat "$slurm/last_submit"))"
+  line=$(.venv/bin/python scripts/run_configs.py "${args[@]}" --manifest /dev/null | tail -n 1)
+  echo "progress (${args[*]}): ${line#* MANIFEST }"
+  hours=$(sed -n 's/.*, \([0-9]*\) core-hours.*/\1/p' <<<"$line")
+  if [ -n "$q" ] && [ -n "$hours" ]; then
+    awk -v h="$hours" -v q="$q" -v m="$max" \
+      'BEGIN { d = h * q / m / 24; printf "ETA at q = %s on %d cores: %.1f days (%.0f core-hours left)\n", q, m, d, h * q }'
+  fi
+fi
+echo
+echo "our tasks:"
+squeue -h -u "$USER" -n "$job" -r -o '%T' | sort | uniq -c | sed 's/^/  /'
+[ -z "$(squeue -h -u "$USER" -n "$job")" ] && echo "  none queued"
+squeue -u "$USER" -n "$job" -t RUNNING -r -o '  %.18i %.10M %.8N' | head -n $((max + 1))
+if [ -f "$slurm/last_job" ]; then
+  read -r id _ < "$slurm/last_job"
+  running=" $(squeue -h -u "$USER" -n "$job" -t RUNNING -r -o '%K' | tr '\n' ' ') "
+  finished=0 stopped=0 failed=()
+  for log in "$slurm/logs/${id}"_*.out; do
+    [ -e "$log" ] || continue
+    task=${log##*_}
+    task=${task%.out}
+    [[ $running == *" $task "* ]] && continue
+    case $(sed -n 's/^EXIT //p' "$log" | tail -n 1) in
+      0) finished=$((finished + 1)) ;;
+      75) stopped=$((stopped + 1)) ;;
+      "") ;;
+      *) failed+=("$log") ;;
+    esac
+  done
+  echo
+  echo "job $id: $finished tasks finished, $stopped stopped with a checkpoint (resume continues them), ${#failed[@]} failed"
+  for log in ${failed[@]+"${failed[@]}"}; do echo "  FAILED: $log"; done
+fi
+echo
+echo "other users:"
+others=$(squeue -h -o '%u %T %C' | awk -v me="$USER" '$1 != me { c[$1" "$2] += $3 } END { for (k in c) print "  " k, c[k], "cores" }')
+echo "${others:-  none}"
+echo "load: $(uptime | sed 's/.*load average/load average/')"
+EOF
+}
+
+cmd_log() {
+  if [ $# -gt 0 ]; then
+    remote -t "cd $REMOTE_DIR && read -r id _ < $SLURM_DIR/last_job && tail -n 50 -F $SLURM_DIR/logs/\${id}_$1.out"
+    return
+  fi
+  remote_script <<'EOF'
+set -uo pipefail
+dir=$1 job=$2 slurm=$3
+cd "$dir"
+read -r id _ < "$slurm/last_job" || { echo "nothing submitted yet"; exit 1; }
+for task in $(squeue -h -u "$USER" -n "$job" -t RUNNING -r -o '%K'); do
+  printf '%4s  %s\n' "$task" "$(tail -n 1 "$slurm/logs/${id}_$task.out" 2>/dev/null)"
+done
+EOF
+}
+
+cmd_fetch() {
+  local main
+  main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+  mkdir -p "$main/saved_artifacts"
+  rsync -a --exclude checkpoints/ -e "ssh -o BatchMode=yes" \
+    "$HOST:$REMOTE_DIR/saved_artifacts/" "$main/saved_artifacts/"
+  echo "copied the cluster's saved_artifacts/ (without checkpoints) into $main/saved_artifacts/"
+}
+
+cmd_cancel() {
+  remote "scancel -u \$USER -n $JOB_NAME"
+  echo "cancelled; running tasks save a checkpoint (scripts/cluster.sh resume continues)"
+}
+
+cmd_ssh() {
+  remote -t "cd $REMOTE_DIR && exec bash -l"
+}
+
+[ -n "$HOST" ] || die "set PINN_CLUSTER_HOST to the cluster's SSH destination"
+[ $# -gt 0 ] || die "usage: scripts/cluster.sh up|submit|status|log|fetch|cancel|resume|ssh (see the header)"
+cmd=$1
+shift
+case $cmd in
+  up | submit | status | log | fetch | cancel | resume | ssh) "cmd_$cmd" "$@" ;;
+  *) die "unknown command: $cmd" ;;
+esac
