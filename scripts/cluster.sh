@@ -90,7 +90,7 @@ git checkout -q --detach "$sha"
 uv sync -q --frozen --all-groups
 echo "checked out $(git log -1 --format='%h %s')"
 echo "running the tests in a Slurm job..."
-if srun -J pinn-tests -c 4 --time=00:30:00 env OMP_NUM_THREADS=4 .venv/bin/pytest -q -p no:cacheprovider | tail -n 15; then
+if srun -J pinn-tests -c 4 --mem=4G --time=00:30:00 env OMP_NUM_THREADS=4 .venv/bin/pytest -q -p no:cacheprovider | tail -n 15; then
   echo "tests passed"
 else
   echo "WARNING: tests failed. Expected on x86 (rounding): test_train_with_learned_couplings goldens and"
@@ -147,7 +147,7 @@ echo "commit $(git log -1 --format='%h %s')"
 if [ -f "$slurm/last_submit" ]; then
   eval "args=($(cat "$slurm/last_submit"))"
   line=$(.venv/bin/python scripts/run_configs.py "${args[@]}" --manifest /dev/null | tail -n 1)
-  echo "progress (${args[*]}): ${line#* MANIFEST }"
+  echo "progress: ${line#* MANIFEST }"
   hours=$(sed -n 's/.*, \([0-9]*\) core-hours.*/\1/p' <<<"$line")
   if [ -n "$q" ] && [ -n "$hours" ]; then
     awk -v h="$hours" -v q="$q" -v m="$max" \

@@ -14,6 +14,7 @@
 #SBATCH --job-name=pinn-sweep
 #SBATCH --cpus-per-task=1
 #SBATCH --ntasks=1
+#SBATCH --mem=3G  # without it a task takes the whole node's memory
 #SBATCH --time=2-00:00:00
 #SBATCH --requeue
 #SBATCH --signal=B:TERM@120
