@@ -46,8 +46,11 @@ die() {
 
 remote() { ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$HOST" "$@"; }
 
-# Runs a bash script from stdin in the clone, with the given arguments.
-remote_script() { remote bash -s -- "$REMOTE_DIR" "$JOB_NAME" "$SLURM_DIR" "$MAX_TASKS" "$@"; }
+# Runs a bash script from stdin with the given arguments, each shell-quoted, since
+# ssh joins its arguments into one command line for the remote shell.
+remote_script() {
+  remote "bash -s --$(printf ' %q' "$REMOTE_DIR" "$JOB_NAME" "$SLURM_DIR" "$MAX_TASKS" "$@")"
+}
 
 # Full hash of a ref of the current repository, which must be on GitHub.
 pushed_commit() {
@@ -90,7 +93,8 @@ echo "running the tests in a Slurm job..."
 if srun -J pinn-tests -c 4 --time=00:30:00 env OMP_NUM_THREADS=4 .venv/bin/pytest -q -p no:cacheprovider | tail -n 15; then
   echo "tests passed"
 else
-  echo "WARNING: tests failed on the cluster; known: the golden files are bit-exact on the Mac only. Check which before trusting results."
+  echo "WARNING: tests failed. Expected on x86 (rounding): test_train_with_learned_couplings goldens and"
+  echo "test_a_batch_of_one_is_the_same_run_as_in_a_larger_batch. Look into any other failure."
 fi
 EOF
 }
