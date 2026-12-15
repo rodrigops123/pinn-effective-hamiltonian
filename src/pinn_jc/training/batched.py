@@ -16,6 +16,7 @@ when called again (see ``pinn_jc.training.checkpoint``).
 
 import logging
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 
 import torch
@@ -226,63 +227,64 @@ def train_batch(
                 }
             )
 
-    for epoch in tqdm(
-        range(first_epoch, epochs),
-        initial=first_epoch,
-        total=epochs,
-        disable=not training.progress_bar,
-    ):
-        optimizer.zero_grad()
-        n_active = _window_size(epoch, n_train, training)
-        window_indices = indices
-        if n_active < n_train and indices is not None:
-            window_indices = indices[indices < n_active]
+    with ckpt.active() if checkpoint is not None else nullcontext():
+        for epoch in tqdm(
+            range(first_epoch, epochs),
+            initial=first_epoch,
+            total=epochs,
+            disable=not training.progress_bar,
+        ):
+            optimizer.zero_grad()
+            n_active = _window_size(epoch, n_train, training)
+            window_indices = indices
+            if n_active < n_train and indices is not None:
+                window_indices = indices[indices < n_active]
 
-        psi, dpsi = network(network_time[:n_active])  # (K, n, D)
-        values = coupling_values()
+            psi, dpsi = network(network_time[:n_active])  # (K, n, D)
+            values = coupling_values()
 
-        loss_ic = (psi[:, 0] - sim_state0).abs().mean(dim=-1)
-        probabilities = psi.real**2 + psi.imag**2
-        loss_norm = (probabilities.sum(dim=-1) - 1).abs().mean(dim=-1)
-        if window_indices is not None and len(window_indices) == 0:
-            loss_data = psi.real.sum(dim=(1, 2)) * 0.0
-        else:
-            measured, expected = probabilities, sim_expect[:n_active]
-            if window_indices is not None:
-                measured, expected = (
-                    measured[:, window_indices],
-                    expected[window_indices],
-                )
-            loss_data = (measured @ observables.T - expected).abs().mean(dim=(1, 2))
-        residual = dpsi + 1j * time_scale * apply_hamiltonian(psi, values)
-        per_component = residual.abs().mean(dim=1)  # (K, D)
-        if training.ode_reduction == "mean":
-            loss_ode = per_component.mean(dim=-1)
-        else:
-            loss_ode = per_component.sum(dim=-1)
+            loss_ic = (psi[:, 0] - sim_state0).abs().mean(dim=-1)
+            probabilities = psi.real**2 + psi.imag**2
+            loss_norm = (probabilities.sum(dim=-1) - 1).abs().mean(dim=-1)
+            if window_indices is not None and len(window_indices) == 0:
+                loss_data = psi.real.sum(dim=(1, 2)) * 0.0
+            else:
+                measured, expected = probabilities, sim_expect[:n_active]
+                if window_indices is not None:
+                    measured, expected = (
+                        measured[:, window_indices],
+                        expected[window_indices],
+                    )
+                loss_data = (measured @ observables.T - expected).abs().mean(dim=(1, 2))
+            residual = dpsi + 1j * time_scale * apply_hamiltonian(psi, values)
+            per_component = residual.abs().mean(dim=1)  # (K, D)
+            if training.ode_reduction == "mean":
+                loss_ode = per_component.mean(dim=-1)
+            else:
+                loss_ode = per_component.sum(dim=-1)
 
-        terms = torch.stack([loss_ic, loss_norm, loss_data, loss_ode])  # (4, K)
-        (term_weights[:, None] * terms).sum().backward()
-        if epoch < training.freeze_couplings_epochs:
-            raw.grad = None  # Adam skips parameters without a gradient
-        optimizer.step()
-        if scheduler is not None:
-            scheduler.step()
+            terms = torch.stack([loss_ic, loss_norm, loss_data, loss_ode])  # (4, K)
+            (term_weights[:, None] * terms).sum().backward()
+            if epoch < training.freeze_couplings_epochs:
+                raw.grad = None  # Adam skips parameters without a gradient
+            optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
 
-        loss_log[epoch] = terms.detach()
-        coupling_log[epoch] = values.detach()
-        if (epoch + 1) % training.log_every == 0 or epoch + 1 == epochs:
-            _log_epoch(epoch, epochs, configs, loss_log[epoch], coupling_log[epoch])
-        if checkpoint is not None:
-            stop = ckpt.stop_requested()
-            due = time.monotonic() - last_save >= checkpoint.every_seconds
-            if stop or due or epoch + 1 == epochs:
-                save(epoch + 1)
-                last_save = time.monotonic()
-            if stop and epoch + 1 < epochs:
-                raise ckpt.TrainingStopped(
-                    f"stopped at epoch {epoch + 1}/{epochs}, saved {checkpoint.path}"
-                )
+            loss_log[epoch] = terms.detach()
+            coupling_log[epoch] = values.detach()
+            if (epoch + 1) % training.log_every == 0 or epoch + 1 == epochs:
+                _log_epoch(epoch, epochs, configs, loss_log[epoch], coupling_log[epoch])
+            if checkpoint is not None:
+                stop = ckpt.stop_requested()
+                due = time.monotonic() - last_save >= checkpoint.every_seconds
+                if stop or due or epoch + 1 == epochs:
+                    save(epoch + 1)
+                    last_save = time.monotonic()
+                if stop and epoch + 1 < epochs:
+                    raise ckpt.TrainingStopped(
+                        f"stopped at epoch {epoch + 1}/{epochs}, saved {checkpoint.path}"
+                    )
 
     elapsed = previous_seconds + time.monotonic() - started
     network.copy_to(states)

@@ -167,16 +167,31 @@ def test_saves_keep_the_previous_file_for_a_write_cut_short(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_sigterm_requests_a_stop():
+@pytest.fixture
+def stop_handlers():
     previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
-    try:
-        ckpt.install_stop_handlers()
+    ckpt.install_stop_handlers()
+    yield
+    ckpt.clear_stop()
+    signal.signal(signal.SIGTERM, previous[0])
+    signal.signal(signal.SIGINT, previous[1])
+
+
+def test_a_signal_during_checkpointed_training_requests_a_stop(stop_handlers):
+    with ckpt.active():
         os.kill(os.getpid(), signal.SIGTERM)
         assert ckpt.stop_requested()
-    finally:
-        ckpt.clear_stop()
-        signal.signal(signal.SIGTERM, previous[0])
-        signal.signal(signal.SIGINT, previous[1])
+        with pytest.raises(SystemExit):  # a second signal stops at once
+            os.kill(os.getpid(), signal.SIGTERM)
+
+
+def test_a_signal_without_checkpointed_training_stops_at_once(stop_handlers):
+    with pytest.raises(SystemExit) as stopped:
+        os.kill(os.getpid(), signal.SIGTERM)
+    assert stopped.value.code == 128 + signal.SIGTERM
+    with pytest.raises(KeyboardInterrupt):
+        os.kill(os.getpid(), signal.SIGINT)
+    assert not ckpt.stop_requested()
 
 
 def _train_script(config, output, checkpoints, *extra):

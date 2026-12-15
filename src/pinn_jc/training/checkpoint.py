@@ -20,6 +20,7 @@ import logging
 import os
 import random
 import signal
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 FORMAT = 1
 _stop_requested = False
+_active = 0  # checkpointed trainings running in this process
 
 
 class TrainingStopped(Exception):
@@ -146,15 +148,33 @@ def clear_stop() -> None:
     _stop_requested = False
 
 
-def install_stop_handlers() -> None:
-    """Turn SIGTERM (and SIGINT) into a stop request: checkpoint, then stop.
+@contextmanager
+def active():
+    """Mark a checkpointed training as running, for the handlers of ``install_stop_handlers``."""
+    global _active
+    _active += 1
+    try:
+        yield
+    finally:
+        _active -= 1
 
-    Slurm sends SIGTERM when a job is cancelled or requeued.
+
+def install_stop_handlers() -> None:
+    """Turn SIGTERM and SIGINT into a stop request while a checkpointed training runs.
+
+    Slurm sends SIGTERM when a job is cancelled or requeued. Outside a checkpointed
+    training, or on a second signal, they stop the process at once as usual
+    (``SystemExit`` for SIGTERM, ``KeyboardInterrupt`` for SIGINT).
     """
 
     def handler(signum, frame):
-        logger.warning("signal %d: saving a checkpoint and stopping", signum)
-        request_stop()
+        if _active and not _stop_requested:
+            logger.warning("signal %d: saving a checkpoint and stopping", signum)
+            request_stop()
+        elif signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        else:
+            raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGTERM, handler)
     signal.signal(signal.SIGINT, handler)
