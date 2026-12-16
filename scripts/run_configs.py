@@ -20,7 +20,8 @@ With ``--manifest FILE`` nothing runs: FILE gets one line per config still to tr
 (as above: no finished run of the current commit; one waiting in a checkpoint
 counts as unfinished and resumes), longest first, each line the shell-quoted
 arguments of ``scripts/train.py`` for that config. ``scripts/slurm_node.sh``
-trains them, several at a time.
+trains them, several at a time. ``--finished-lines FILE`` prints the numbers (from 0) of
+the lines of such a manifest whose config has a finished run by now.
 """
 
 import argparse
@@ -98,6 +99,17 @@ def write_manifest(path: Path, jobs, train_args) -> None:
     path.write_text("".join(shlex.join(train_args(job)) + "\n" for job in jobs))
 
 
+def finished_lines(manifest: Path, commit: str) -> list[int]:
+    """Numbers (from 0) of the manifest's lines with a finished run at ``commit``."""
+    finished = []
+    for number, line in enumerate(manifest.read_text().splitlines()):
+        train_args = shlex.split(line)
+        output = train_args[train_args.index("--output") + 1]
+        if finished_runs(output, load_experiment(train_args[0]).name, commit):
+            finished.append(number)
+    return finished
+
+
 def estimated_core_hours(jobs) -> float:
     """Total estimated core-hours of the jobs (M3 Pro units, see ``epoch_cost``)."""
     return sum(job.cost * job.cores for job in jobs) / 3.6e6
@@ -164,7 +176,7 @@ def _git(*args) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("paths", nargs="+", help="config files or directories")
+    parser.add_argument("paths", nargs="*", help="config files or directories")
     parser.add_argument(
         "--cores", type=int, default=os.cpu_count(), help="cores to fill (default: all)"
     )
@@ -187,7 +199,15 @@ def main() -> None:
         type=Path,
         help="write the train.py arguments of the configs to train there; run none",
     )
+    parser.add_argument(
+        "--finished-lines",
+        type=Path,
+        metavar="MANIFEST",
+        help="print the line numbers of a manifest's finished configs; run none",
+    )
     args = parser.parse_args()
+    if not args.paths and args.finished_lines is None:
+        parser.error("give config files or directories")
 
     train_script = Path("scripts/train.py")
     if not train_script.is_file():
@@ -195,6 +215,9 @@ def main() -> None:
     if _git("status", "--porcelain", "--untracked-files=no") and not args.allow_dirty:
         sys.exit("error: uncommitted changes to tracked files: commit them first")
     commit = _git("rev-parse", "HEAD")
+    if args.finished_lines is not None:
+        print(*finished_lines(args.finished_lines, commit))
+        return
 
     jobs = plan_jobs(
         collect_configs(args.paths), args.cores, args.workers, args.epochs, args.seeds

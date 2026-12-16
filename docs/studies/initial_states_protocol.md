@@ -126,19 +126,17 @@ That is 860M epochs. With the seeds of each config trained as one batch (one thr
 config), it is about 650 core-hours on an M3 Pro core, from single-thread timings of
 2.6–11.5 ms per run and epoch (`scripts/run_configs.py`, `epoch_cost`).
 
-The sweep runs on the research group's Slurm cluster (AMD EPYC 7452, Zen 2), as a job
-array of one config per task on one core and one thread, 16 tasks at a time
-(`scripts/cluster.sh`), all from one commit. A benchmark on the full time grid
-(window off, 16 configs spanning the sweep's grids, 16 tasks at once) gives a cluster
-core q = 10.5 times slower than an M3 Pro core (median, range 9.5–11.4): about 6,900
-core-hours, or 18 days on 16 cores. A shorter benchmark inside the growing window
-(first 1,000 epochs, 10–14% of the grid) gave q = 6.7 and does not represent the sweep.
-Two threads per task are 3% slower than one. The limit is memory bandwidth: a task
-alone runs 2.2–2.4 times faster than with 8 tasks on one 8-core NUMA node, and with 4
-per NUMA node 1.6–1.7 times faster, which would bring the sweep to about 11 days.
-Peak memory
-is 1.2 GB per task. Training saves a checkpoint every 15 minutes, so an outage costs
-at most that per running task. An earlier AWS benchmark (hpc7a, Zen 4) gave q = 5.3.
+The sweep runs on the research group's Slurm cluster (AMD EPYC 7452, Zen 2), 16 configs
+at a time on one core and one thread each, as one 8-core job on each of two nodes
+(`scripts/cluster.sh`), all from one commit. The limit there is memory bandwidth, so
+the 8 cores of a job are spread 4 per socket, each 4 on their own 8-core NUMA node. A
+benchmark on the full time grid (window off, 16 configs spanning the sweep's grids, all
+16 cores busy) gives a cluster core q = 6.5 times slower than an M3 Pro core (median,
+range 5.8–7.2): about 4,200 core-hours, or 11 days on 16 cores, the longest config
+taking 9 h. Packed 8 to a NUMA node, Slurm's default, the same configs gave q = 10.5
+and 18 days, with bit-identical loss histories. Two threads per config are 3% slower
+than one (measured packed). Peak memory is 1.2 GB per config. Training saves a
+checkpoint every 15 minutes, so an outage costs at most that per running config. An earlier AWS benchmark (hpc7a, Zen 4) gave q = 5.3.
 The results take about 28 GB.
 
 ## Reproduce

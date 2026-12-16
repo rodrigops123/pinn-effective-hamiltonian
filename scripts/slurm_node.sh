@@ -18,8 +18,8 @@
 # SIGTERM (scancel) makes every training save a checkpoint and exit 75, then the job
 # ends. SIGUSR1, which Slurm sends 5 minutes before the time limit (7 days, the
 # partition's maximum), does the same and puts the job back in the queue. A requeued
-# job, also after a node failure, skips the lines that ended with EXIT 0 and resumes
-# the others from their checkpoints.
+# job, also after a node failure, skips the configs with a finished run and resumes the
+# others from their checkpoints.
 #
 #SBATCH --job-name=pinn-sweep
 #SBATCH --nodes=1
@@ -70,6 +70,7 @@ stopping=0 requeue=0 failed=0
 
 # Once only: train.py takes a second signal as "stop without a checkpoint".
 stop() {
+  local pid # the trap runs inside reap(), which has a pid of its own
   [ $stopping = 0 ] || return 0
   stopping=1
   say "$1: stopping ${#line_of[@]} trainings"
@@ -77,6 +78,11 @@ stop() {
 }
 trap 'stop SIGTERM' TERM
 trap 'requeue=1; stop "time limit"' USR1
+
+# Lines whose config already has a finished run: a requeued job must not repeat them.
+finished_lines=$(.venv/bin/python scripts/run_configs.py --finished-lines "$manifest") || exit 2
+declare -A finished
+for i in $finished_lines; do finished[$i]=1; done
 
 start() { # <line number> <core>
   local args
@@ -111,8 +117,11 @@ reap() {
 for ((i = part; i < ${#lines[@]}; i += parts)); do
   while [ ${#free[@]} = 0 ] && [ $stopping = 0 ]; do reap; done
   [ $stopping = 0 ] || break
-  last=$(grep -E '^(START|EXIT) ' "${logs}_$i.out" 2>/dev/null | tail -n 1)
-  [ "$last" != "EXIT 0" ] || continue
+  if [ -n "${finished[$i]:-}" ]; then
+    # Also if the signal hit it after it saved its results, for cluster.sh status.
+    echo "EXIT 0" >> "${logs}_$i.out"
+    continue
+  fi
   start "$i" "${free[0]}"
   free=("${free[@]:1}")
 done

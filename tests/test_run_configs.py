@@ -138,3 +138,25 @@ def test_manifest_lines_are_the_train_arguments_in_order(tmp_path):
         ["configs/c.yaml", "--output", "out dir"],
     ]
     assert run_configs.estimated_core_hours(jobs) == pytest.approx(3.0 / 3.6e6)
+
+
+def test_finished_lines_of_a_manifest_need_a_summary_at_the_commit(tmp_path):
+    configs = [_write_config(tmp_path, name, 10, [1]) for name in ("a", "b", "c")]
+    runs = tmp_path / "runs"
+    for name, commit, summary in [
+        ("a", "abcdef1", False),
+        ("b", "abcdef1", True),
+        ("c", "1234567", True),
+    ]:
+        run = runs / name / f"20260101T000000Z_{commit}"
+        run.mkdir(parents=True)
+        if summary:
+            (run / "summary.json").write_text("{}")
+    manifest = tmp_path / "manifest.txt"
+    jobs = run_configs.plan_jobs(configs, cores=1)
+    run_configs.write_manifest(
+        manifest, jobs, lambda job: [str(job.path), "--output", str(runs)]
+    )
+
+    assert [job.name for job in jobs] == ["a", "b", "c"]
+    assert run_configs.finished_lines(manifest, "abcdef1" + "0" * 33) == [1]
