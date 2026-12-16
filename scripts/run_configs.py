@@ -15,11 +15,19 @@ is skipped when ``<output>/<name>/`` already holds a finished run (one with
 command; unfinished run directories are left as they are. The output of each config
 goes to ``saved_artifacts/run_logs/<UTC timestamp>/<name>.log``. Must be run from the
 repository root.
+
+With ``--manifest FILE`` nothing runs: FILE gets one line per config still to train
+(as above: no finished run of the current commit; one waiting in a checkpoint
+counts as unfinished and resumes), longest first, each line the shell-quoted
+arguments of ``scripts/train.py`` for that config. ``scripts/slurm_node.sh``
+trains them, several at a time. ``--finished-lines FILE`` prints the numbers (from 0) of
+the lines of such a manifest whose config has a finished run by now.
 """
 
 import argparse
 import math
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -85,6 +93,28 @@ def finished_runs(output: Path, name: str, commit: str) -> list[Path]:
     )
 
 
+def write_manifest(path: Path, jobs, train_args) -> None:
+    """Write one line of shell-quoted ``train_args(job)`` per job, in order."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(shlex.join(train_args(job)) + "\n" for job in jobs))
+
+
+def finished_lines(manifest: Path, commit: str) -> list[int]:
+    """Numbers (from 0) of the manifest's lines with a finished run at ``commit``."""
+    finished = []
+    for number, line in enumerate(manifest.read_text().splitlines()):
+        train_args = shlex.split(line)
+        output = train_args[train_args.index("--output") + 1]
+        if finished_runs(output, load_experiment(train_args[0]).name, commit):
+            finished.append(number)
+    return finished
+
+
+def estimated_core_hours(jobs) -> float:
+    """Total estimated core-hours of the jobs (M3 Pro units, see ``epoch_cost``)."""
+    return sum(job.cost * job.cores for job in jobs) / 3.6e6
+
+
 def run_jobs(jobs, cores: int, command, log_dir: Path, poll: float = 5.0) -> list:
     """Run ``command(job)`` for every job within ``cores``; returns the failed jobs.
 
@@ -146,7 +176,7 @@ def _git(*args) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("paths", nargs="+", help="config files or directories")
+    parser.add_argument("paths", nargs="*", help="config files or directories")
     parser.add_argument(
         "--cores", type=int, default=os.cpu_count(), help="cores to fill (default: all)"
     )
@@ -164,7 +194,20 @@ def main() -> None:
         action="store_true",
         help="run despite uncommitted changes (the results will not map to a commit)",
     )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        help="write the train.py arguments of the configs to train there; run none",
+    )
+    parser.add_argument(
+        "--finished-lines",
+        type=Path,
+        metavar="MANIFEST",
+        help="print the line numbers of a manifest's finished configs; run none",
+    )
     args = parser.parse_args()
+    if not args.paths and args.finished_lines is None:
+        parser.error("give config files or directories")
 
     train_script = Path("scripts/train.py")
     if not train_script.is_file():
@@ -172,6 +215,9 @@ def main() -> None:
     if _git("status", "--porcelain", "--untracked-files=no") and not args.allow_dirty:
         sys.exit("error: uncommitted changes to tracked files: commit them first")
     commit = _git("rev-parse", "HEAD")
+    if args.finished_lines is not None:
+        print(*finished_lines(args.finished_lines, commit))
+        return
 
     jobs = plan_jobs(
         collect_configs(args.paths), args.cores, args.workers, args.epochs, args.seeds
@@ -180,7 +226,8 @@ def main() -> None:
     for job in jobs:
         done = finished_runs(Path(args.output), job.name, commit)
         if done:
-            _report("SKIP", f"{job.name}: finished in {done[-1]}")
+            if args.manifest is None:
+                _report("SKIP", f"{job.name}: finished in {done[-1]}")
         else:
             pending.append(job)
 
@@ -192,10 +239,8 @@ def main() -> None:
     if args.allow_dirty:
         overrides.append("--allow-dirty")
 
-    def command(job: Job) -> list[str]:
+    def train_args(job: Job) -> list[str]:
         return [
-            sys.executable,
-            str(train_script),
             str(job.path),
             "--workers",
             str(job.cores),
@@ -204,6 +249,19 @@ def main() -> None:
             "WARNING",
             *overrides,
         ]
+
+    if args.manifest is not None:
+        write_manifest(args.manifest, pending, train_args)
+        _report(
+            "MANIFEST",
+            f"{len(pending)} configs to train, {len(jobs) - len(pending)} finished, "
+            f"commit {commit[:7]}, {estimated_core_hours(pending):.0f} core-hours "
+            f"by the cost model (M3 Pro); written to {args.manifest}",
+        )
+        return
+
+    def command(job: Job) -> list[str]:
+        return [sys.executable, str(train_script), *train_args(job)]
 
     # One BLAS/OpenMP thread per process: the cores are shared out by --workers.
     os.environ.setdefault("OMP_NUM_THREADS", "1")

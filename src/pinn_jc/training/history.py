@@ -46,12 +46,17 @@ class TrainingHistory:
 
 @dataclass
 class TrainingResult:
-    """What ``train`` returns: config, trained modules and history."""
+    """What ``train`` returns: config, trained modules and history.
+
+    ``elapsed_seconds`` is set by ``train_batch``: the time spent training, summed
+    over the sessions of a resumed run (for a batch, the time of the whole batch).
+    """
 
     config: ExperimentConfig
     state: ComplexStateNet
     couplings: Couplings | None
     history: TrainingHistory
+    elapsed_seconds: float | None = None
 
     @property
     def models(self) -> dict:

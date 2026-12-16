@@ -9,9 +9,14 @@ since the runs share no parameter and Adam acts on every element on its own, the
 updates are those of separate trainings. Only rounding differs from ``train``
 (summation order), and training amplifies rounding: individual runs drift apart
 from ``train``'s after a few hundred epochs, as runs on different machines do.
+
+With a ``Checkpoint`` the training saves its state as it goes and resumes from it
+when called again (see ``pinn_jc.training.checkpoint``).
 """
 
 import logging
+import time
+from contextlib import nullcontext
 from dataclasses import replace
 
 import torch
@@ -22,6 +27,7 @@ from pinn_jc.data.simulate import simulate
 from pinn_jc.models.stacked import StackedStateNet, supports
 from pinn_jc.physics import Hamiltonian
 from pinn_jc.reproducibility import set_seed
+from pinn_jc.training import checkpoint as ckpt
 from pinn_jc.training.config import ExperimentConfig
 from pinn_jc.training.history import TrainingHistory, TrainingResult
 from pinn_jc.training.losses import diagonal_observables
@@ -69,13 +75,18 @@ def batch_unsupported_reason(configs: list[ExperimentConfig]) -> str | None:
     return None
 
 
-def train_batch(configs: list[ExperimentConfig]) -> list[TrainingResult]:
+def train_batch(
+    configs: list[ExperimentConfig], checkpoint: ckpt.Checkpoint | None = None
+) -> list[TrainingResult]:
     """Train ``configs``, which differ only in their seed, as one batched model.
 
     Parameters
     ----------
     configs : list of ExperimentConfig
         See ``batch_unsupported_reason`` for the requirements.
+    checkpoint : Checkpoint, optional
+        Save the training state there every ``checkpoint.every_seconds``, at the
+        last epoch and on a stop request; resume from it if it exists.
 
     Returns
     -------
@@ -87,7 +98,13 @@ def train_batch(configs: list[ExperimentConfig]) -> list[TrainingResult]:
     ------
     ValueError
         If the configs cannot be batched.
+    CheckpointMismatchError
+        If the checkpoint belongs to other configs or another ``checkpoint.tag``.
+    TrainingStopped
+        After saving the checkpoint, when a stop was requested
+        (``pinn_jc.training.checkpoint.request_stop``).
     """
+    started = time.monotonic()
     reason = batch_unsupported_reason(configs)
     if reason is not None:
         raise ValueError(f"cannot train these configs as a batch: {reason}")
@@ -163,49 +180,113 @@ def train_batch(configs: list[ExperimentConfig]) -> list[TrainingResult]:
     loss_log = torch.empty(epochs, len(LOSS_TERMS), n_runs)
     coupling_log = torch.empty(epochs, n_runs, physics.n_couplings)
 
-    for epoch in tqdm(range(epochs), disable=not training.progress_bar):
-        optimizer.zero_grad()
-        n_active = _window_size(epoch, n_train, training)
-        window_indices = indices
-        if n_active < n_train and indices is not None:
-            window_indices = indices[indices < n_active]
-
-        psi, dpsi = network(network_time[:n_active])  # (K, n, D)
-        values = coupling_values()
-
-        loss_ic = (psi[:, 0] - sim_state0).abs().mean(dim=-1)
-        probabilities = psi.real**2 + psi.imag**2
-        loss_norm = (probabilities.sum(dim=-1) - 1).abs().mean(dim=-1)
-        if window_indices is not None and len(window_indices) == 0:
-            loss_data = psi.real.sum(dim=(1, 2)) * 0.0
-        else:
-            measured, expected = probabilities, sim_expect[:n_active]
-            if window_indices is not None:
-                measured, expected = (
-                    measured[:, window_indices],
-                    expected[window_indices],
+    first_epoch, previous_seconds = 0, 0.0
+    if checkpoint is not None:
+        key = ckpt.fingerprint(configs, checkpoint.tag)
+        saved = checkpoint.load()
+        if saved is not None:
+            if saved.get("format") != ckpt.FORMAT or saved["fingerprint"] != key:
+                raise ckpt.CheckpointMismatchError(
+                    f"{checkpoint.path} belongs to other configs or another code "
+                    f"version (tag {saved.get('tag')!r}, now {checkpoint.tag!r})"
                 )
-            loss_data = (measured @ observables.T - expected).abs().mean(dim=(1, 2))
-        residual = dpsi + 1j * time_scale * apply_hamiltonian(psi, values)
-        per_component = residual.abs().mean(dim=1)  # (K, D)
-        if training.ode_reduction == "mean":
-            loss_ode = per_component.mean(dim=-1)
-        else:
-            loss_ode = per_component.sum(dim=-1)
+            first_epoch, previous_seconds = saved["epoch"], saved["elapsed_seconds"]
+            network.load_state_dict(saved["network"])
+            with torch.no_grad():
+                raw.copy_(saved["raw"])
+            optimizer.load_state_dict(saved["optimizer"])
+            if scheduler is not None:
+                scheduler.load_state_dict(saved["scheduler"])
+            loss_log[:first_epoch] = saved["loss_log"]
+            coupling_log[:first_epoch] = saved["coupling_log"]
+            ckpt.set_rng_states(saved["rng"])
+            logger.info(
+                "seeds %s: resumed at epoch %d/%d from %s",
+                [c.training.seed for c in configs],
+                first_epoch,
+                epochs,
+                checkpoint.path,
+            )
+        last_save = time.monotonic()
 
-        terms = torch.stack([loss_ic, loss_norm, loss_data, loss_ode])  # (4, K)
-        (term_weights[:, None] * terms).sum().backward()
-        if epoch < training.freeze_couplings_epochs:
-            raw.grad = None  # Adam skips parameters without a gradient
-        optimizer.step()
-        if scheduler is not None:
-            scheduler.step()
+        def save(epoch_done):
+            checkpoint.save(
+                {
+                    "format": ckpt.FORMAT,
+                    "fingerprint": key,
+                    "tag": checkpoint.tag,
+                    "epoch": epoch_done,
+                    "elapsed_seconds": previous_seconds + time.monotonic() - started,
+                    "network": network.state_dict(),
+                    "raw": raw.detach().clone(),
+                    "optimizer": optimizer.state_dict(),
+                    "scheduler": None if scheduler is None else scheduler.state_dict(),
+                    "loss_log": loss_log[:epoch_done].clone(),
+                    "coupling_log": coupling_log[:epoch_done].clone(),
+                    "rng": ckpt.rng_states(),
+                }
+            )
 
-        loss_log[epoch] = terms.detach()
-        coupling_log[epoch] = values.detach()
-        if (epoch + 1) % training.log_every == 0 or epoch + 1 == epochs:
-            _log_epoch(epoch, epochs, configs, loss_log[epoch], coupling_log[epoch])
+    with ckpt.active() if checkpoint is not None else nullcontext():
+        for epoch in tqdm(
+            range(first_epoch, epochs),
+            initial=first_epoch,
+            total=epochs,
+            disable=not training.progress_bar,
+        ):
+            optimizer.zero_grad()
+            n_active = _window_size(epoch, n_train, training)
+            window_indices = indices
+            if n_active < n_train and indices is not None:
+                window_indices = indices[indices < n_active]
 
+            psi, dpsi = network(network_time[:n_active])  # (K, n, D)
+            values = coupling_values()
+
+            loss_ic = (psi[:, 0] - sim_state0).abs().mean(dim=-1)
+            probabilities = psi.real**2 + psi.imag**2
+            loss_norm = (probabilities.sum(dim=-1) - 1).abs().mean(dim=-1)
+            if window_indices is not None and len(window_indices) == 0:
+                loss_data = psi.real.sum(dim=(1, 2)) * 0.0
+            else:
+                measured, expected = probabilities, sim_expect[:n_active]
+                if window_indices is not None:
+                    measured, expected = (
+                        measured[:, window_indices],
+                        expected[window_indices],
+                    )
+                loss_data = (measured @ observables.T - expected).abs().mean(dim=(1, 2))
+            residual = dpsi + 1j * time_scale * apply_hamiltonian(psi, values)
+            per_component = residual.abs().mean(dim=1)  # (K, D)
+            if training.ode_reduction == "mean":
+                loss_ode = per_component.mean(dim=-1)
+            else:
+                loss_ode = per_component.sum(dim=-1)
+
+            terms = torch.stack([loss_ic, loss_norm, loss_data, loss_ode])  # (4, K)
+            (term_weights[:, None] * terms).sum().backward()
+            if epoch < training.freeze_couplings_epochs:
+                raw.grad = None  # Adam skips parameters without a gradient
+            optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
+
+            loss_log[epoch] = terms.detach()
+            coupling_log[epoch] = values.detach()
+            if (epoch + 1) % training.log_every == 0 or epoch + 1 == epochs:
+                _log_epoch(epoch, epochs, configs, loss_log[epoch], coupling_log[epoch])
+            if checkpoint is not None:
+                stop = ckpt.stop_requested()
+                due = time.monotonic() - last_save >= checkpoint.every_seconds
+                if stop or due or epoch + 1 == epochs:
+                    save(epoch + 1)
+                    last_save = time.monotonic()
+                if stop and epoch + 1 < epochs:
+                    raise ckpt.TrainingStopped(
+                        f"stopped at epoch {epoch + 1}/{epochs}, saved {checkpoint.path}"
+                    )
+
+    elapsed = previous_seconds + time.monotonic() - started
     network.copy_to(states)
     results = []
     totals = (term_weights[None, :, None] * loss_log).sum(dim=1)  # (epochs, K)
@@ -220,7 +301,7 @@ def train_batch(configs: list[ExperimentConfig]) -> list[TrainingResult]:
             loss_ode=loss_log[:, 3, k].tolist(),
             couplings=coupling_log[:, k].tolist(),
         )
-        results.append(TrainingResult(run, states[k], couplings[k], history))
+        results.append(TrainingResult(run, states[k], couplings[k], history, elapsed))
     return results
 
 

@@ -124,11 +124,20 @@ the window and the 5× candidates).
 
 That is 860M epochs. With the seeds of each config trained as one batch (one thread per
 config), it is about 650 core-hours on an M3 Pro core, from single-thread timings of
-2.6–11.5 ms per run and epoch (`scripts/run_configs.py`, `epoch_cost`). On AWS the cost
-depends on how much slower a fully loaded EC2 core is: 2.5–3.1× for the earlier code on
-c7a, not yet measured for this code. At 2.5–3.5× it is about 9–13 h on one 192-core
-hpc7a.96xlarge. A short benchmark on that machine, comparing the same jobs with the Mac,
-comes before the full run. The results take about 28 GB.
+2.6–11.5 ms per run and epoch (`scripts/run_configs.py`, `epoch_cost`).
+
+The sweep runs on the research group's Slurm cluster (AMD EPYC 7452, Zen 2), 16 configs
+at a time on one core and one thread each, as one 8-core job on each of two nodes
+(`scripts/cluster.sh`), all from one commit. The limit there is memory bandwidth, so
+the 8 cores of a job are spread 4 per socket, each 4 on their own 8-core NUMA node. A
+benchmark on the full time grid (window off, 16 configs spanning the sweep's grids, all
+16 cores busy) gives a cluster core q = 6.5 times slower than an M3 Pro core (median,
+range 5.8–7.2): about 4,200 core-hours, or 11 days on 16 cores, the longest config
+taking 9 h. Packed 8 to a NUMA node, Slurm's default, the same configs gave q = 10.5
+and 18 days, with bit-identical loss histories. Two threads per config are 3% slower
+than one (measured packed). Peak memory is 1.2 GB per config. Training saves a
+checkpoint every 15 minutes, so an outage costs at most that per running config. An earlier AWS benchmark (hpc7a, Zen 4) gave q = 5.3.
+The results take about 28 GB.
 
 ## Reproduce
 
