@@ -19,8 +19,8 @@ repository root.
 With ``--manifest FILE`` nothing runs: FILE gets one line per config still to train
 (as above: no finished run of the current commit; one waiting in a checkpoint
 counts as unfinished and resumes), longest first, each line the shell-quoted
-arguments of ``scripts/train.py`` for that config. ``scripts/slurm_array.sh`` runs
-line i as array task i.
+arguments of ``scripts/train.py`` for that config. ``scripts/slurm_node.sh``
+trains them, several at a time.
 """
 
 import argparse

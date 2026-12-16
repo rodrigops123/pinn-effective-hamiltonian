@@ -112,11 +112,11 @@ pass through to `train.py`; use a separate `--output` for quick checks, or the s
 check will treat them as finished runs. Per-config logs go to
 `saved_artifacts/run_logs/`. `--manifest FILE` runs nothing: it writes the `train.py`
 arguments of every config still to train, one line each, longest first (for
-`scripts/slurm_array.sh`).
+`scripts/slurm_node.sh`).
 
 ## Running on a Slurm cluster
 
-`scripts/cluster.sh` runs batches as a Slurm job array on a cluster reached by SSH,
+`scripts/cluster.sh` runs batches on a Slurm cluster reached by SSH,
 driven from your computer. You need key-based SSH access (set `PINN_CLUSTER_HOST` to
 the destination, e.g. a `Host` of `~/.ssh/config`), internet access from the cluster
 (GitHub, PyPI, astral.sh) and the commit to run pushed to GitHub. Nothing is installed
@@ -126,23 +126,28 @@ system-wide: uv goes to `~/.local/bin` and the environment to the clone's `.venv
 ```bash
 export PINN_CLUSTER_HOST=<ssh destination>
 scripts/cluster.sh up experiments/initial-states   # clone at that commit, uv sync, tests in a Slurm job
-scripts/cluster.sh submit configs/initial_states   # one array task per unfinished config, 16 at a time
-scripts/cluster.sh status                          # progress, our tasks, failures, other users, load
-scripts/cluster.sh log [task]                      # running tasks' last lines, or follow one task
+scripts/cluster.sh submit configs/initial_states   # the unfinished configs, 16 at a time
+scripts/cluster.sh status                          # progress, our jobs, failures, other users, load
+scripts/cluster.sh log [line]                      # running configs' last lines, or follow one
 scripts/cluster.sh fetch                           # copy saved_artifacts/ here (do it daily)
-scripts/cluster.sh cancel                          # stop; running tasks save a checkpoint
+scripts/cluster.sh cancel                          # stop; running configs save a checkpoint
 scripts/cluster.sh resume                          # after cancel or an outage: submit the rest again
 ```
 
-Each array task (`scripts/slurm_array.sh`) trains one config on one core and one thread,
-from a manifest written by `run_configs.py --manifest`; at most 16 tasks run at once,
-the share agreed with the group. Its log, `saved_artifacts/slurm/logs/<job>_<task>.out`
-on the cluster, ends with the peak memory and `EXIT <status>` (75: stopped with a
-checkpoint). Slurm's SIGTERM (`cancel`, a requeue) makes the task save a checkpoint
-first; after a power cut a task loses at most the 15 minutes since its last one.
-`resume` rebuilds the manifest at the cluster's commit (finished configs are skipped,
-checkpointed ones continue) and submits it again; it and `up` refuse while any of our
-tasks is queued, so no config ever runs twice at once. The cluster's storage is not a
+`submit` writes a manifest of the unfinished configs (`run_configs.py --manifest`) and
+submits one 8-core job per node (`scripts/slurm_node.sh`), on 2 nodes: 16 cores, the
+share agreed with the group. Each job trains 8 configs at a time from its half of the
+manifest, one core and one thread each, on 4 cores of each socket (packed on one
+NUMA node, as Slurm does by default, they compete for memory bandwidth). The log of
+manifest line i, `saved_artifacts/slurm/logs/<submission>_<i>.out` on the cluster, has
+the peak memory and `EXIT <status>` (75: stopped with a checkpoint); `job_<id>.out`
+lists what each job started and finished. On SIGTERM (`cancel`) every training saves a
+checkpoint first; after a power cut it loses at most the 15 minutes since its last one.
+At the 7-day time limit, and after a node failure, a job goes back to the queue by
+itself and continues. `resume` rebuilds the manifest at the cluster's commit (finished
+configs are skipped, checkpointed ones continue) and submits it again; it and `up`
+refuse while any of our jobs is queued, so no config ever runs twice at once. If a node
+stays down, `cancel` then `resume` moves its configs to the other. The cluster's storage is not a
 backup: the fetched copy is the copy of record. `PINN_CLUSTER_Q`, the ratio of cluster
 to M3 Pro core time from a benchmark, makes `status` print an ETA.
 
@@ -298,8 +303,8 @@ scripts/
     train.py                 train an experiment, once per seed
     run_configs.py           train many configs at once, skipping finished ones
     aws.sh                   run batches on an AWS EC2 machine
-    cluster.sh               run batches as a Slurm job array over SSH
-    slurm_array.sh           one array task: train one config of a manifest
+    cluster.sh               run batches on a Slurm cluster over SSH
+    slurm_node.sh            one 8-core job: train its share of a manifest
     make_figures.py          render the figures of saved runs
     migrate_pickles.py       convert result pickles of earlier code versions
     summarize_runs.py        per-seed couplings, losses and fidelity (the study tables)
