@@ -238,6 +238,18 @@ uv run python scripts/make_basin_figure.py
 It writes `saved_artifacts/figures/g2basin_rabi.{pdf,png}` and the per-seed table
 `g2basin_rabi.json`.
 
+## Direct fit
+
+The classical baseline of the PINN sweeps, a least-squares fit of (g1, g2) that solves the
+Schrödinger equation at every step (`docs/studies/direct_fit.md`):
+
+```bash
+uv run python scripts/direct_fit.py             # every sweep and 200 noise draws, about 1 min
+```
+
+It writes `saved_artifacts/figures/direct_fit.json` and refuses a dirty tree unless
+`--allow-dirty`.
+
 ## Conventions
 
 - **Basis.** `qutip.tensor(atom, field)` order: |g,0⟩, …, |g,N−1⟩, |e,0⟩, …, |e,N−1⟩.
@@ -310,6 +322,7 @@ scripts/
     summarize_runs.py        per-seed couplings, losses and fidelity (the study tables)
     make_sweep_figure.py     learned g2 against g/ω, one candidate per seed by lowest loss
     make_basin_figure.py     learned g2 against its initial value (g2 start map)
+    direct_fit.py            least-squares fit of g1, g2 to the data of the PINN sweeps
     rwa_sweep_preparation.py field dimension, Rabi–JC difference and g2 resolution per ω
     g2_bias_diagnostics.py   loss landscape and supervised-fit diagnostics of g2
     g2_symmetry_check.py     the data are even in g2
