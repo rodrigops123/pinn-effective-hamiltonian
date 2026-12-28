@@ -297,6 +297,7 @@ configs/rwa_sweep/           Rabi vs JC across g/ω, including g = ω (docs/stud
 configs/final/               the sweep with 10 seeds and two g2 starts (docs/studies/final_sweep.md)
 configs/final_noise/         the final sweep with measurement noise σ = 0.01 (noise seeds 0–2 at ω = 10, 15; docs/studies/noise_sweep_basins.md)
 configs/initial_states/      the final sweep from other initial states, |e,n⟩, |g,n⟩, |g,α⟩, |e,α⟩ (docs/studies/initial_states_protocol.md)
+configs/input_scale/         six of its settings with input 20t and 40t instead of 10t (docs/studies/input_scale_protocol.md)
 configs/g2_basins/           Rabi data at ω = 10, 15 with g2 started at 0.05–1.5 (docs/studies/noise_sweep_basins.md)
 docs/studies/                study reports (index in docs/studies/README.md)
 scripts/
@@ -310,6 +311,7 @@ scripts/
     summarize_runs.py        per-seed couplings, losses and fidelity (the study tables)
     make_sweep_figure.py     learned g2 against g/ω, one candidate per seed by lowest loss
     make_basin_figure.py     learned g2 against its initial value (g2 start map)
+    input_scale_fit.py       supervised fits of exact trajectories for several input scales
     rwa_sweep_preparation.py field dimension, Rabi–JC difference and g2 resolution per ω
     g2_bias_diagnostics.py   loss landscape and supervised-fit diagnostics of g2
     g2_symmetry_check.py     the data are even in g2
