@@ -6,7 +6,7 @@ spectral bias the cause, and does a larger `model.input_scale` s remove it? The 
 s = 10, chosen at ω = 5, for every ω.
 
 Part 1 is done. Part 2 fixes the PINN runs, their predictions and their criteria **before**
-any of them has run.
+any of them has run. Part 3, added after Part 2, does the same for one extension.
 
 ## Part 1: can the network represent the dynamics?
 
@@ -117,6 +117,60 @@ It does not test Fourier features, other architectures, or noisy data. s was cho
 simulated trajectories of the full model, which in an experiment means simulating the
 candidate models first; it uses no learned coupling.
 
+## Outcome of Part 2 (2026-12-29)
+
+All 960 runs finished at commit 8057fce. Seeds with |g2 − 1| < 0.05, Rabi data:
+
+| state, ω | s = 10 | s = 20 | s = 40 |
+|---|---|---|---|
+| \|g, α = 0.5⟩, 15 | 0 | 9, pass | 10, pass |
+| \|g, α = 1⟩, 15 | 0 | 10, pass | 10, pass |
+| \|g, α = 0.5⟩, 20 | 0 | 0 | 0 |
+| \|g, α = 1⟩, 20 | 0 | 0 | 0 |
+| \|e,0⟩, 10 | 0 | 3 | 5 |
+| \|e,0⟩, 15 | 0 | 0 | 0 |
+
+**Verdict by the criteria above: 2 of 4 coherent settings pass at s = 20, one cause among
+several.** Every control passes at s = 20; at s = 40 that of |e,0⟩ at ω = 15 fails (7/10,
+g2 up to 0.09). Prediction 3 was wrong: |e,0⟩ at ω = 10 does change. The full report
+follows after Part 3.
+
+## Part 3: longer training at ω = 20
+
+**Added after seeing the results of Part 2, and fixed before any of its runs.** It does not
+change the verdict of Part 2 and is reported separately.
+
+**Reason.** The two coherent settings that fail are at ω = 20, where the sweep trains for
+50k epochs, against 150k at ω = 15. For |g, α = 1⟩, g2 of the selected starts was still
+rising over the last 10% of the training on 10/10 seeds, at s = 20 (final g2 0.29–0.74) and
+at s = 40 (0.72–0.84). For |g, α = 0.5⟩ it was rising at s = 40 from the start near 1, but
+not at s = 20.
+
+**Question:** do these failures come from the length of the training, from the input
+scale, or from both?
+
+**Runs:** `configs/input_scale_long/`, `long<s>_<state>_<data>_w20`: |g, α = 0.5⟩ and
+|g, α = 1⟩ at ω = 20, 150k epochs, s = 10, 20 and 40, Rabi and JC data. Everything else is
+as in Part 2, the 25k epochs of the growing window included. 48 configs, 480 runs, about
+270 core-hours, 17 h on 16 cores. s = 10 is the control for the length alone.
+
+**Criteria:** the pass rule of Part 2, for settings and controls. For each state:
+
+| s = 10 | s = 20 | s = 40 | Conclusion for that state |
+|---|---|---|---|
+| pass | any | any | Longer training is enough |
+| fail | pass | any | Both are needed: input scale and length |
+| fail | fail | pass | As above, but only at the scale with the higher cost for JC data |
+| fail | fail | fail | Another cause remains at ω = 20 |
+
+A pass whose own JC control fails does not count.
+
+**Predictions:** |g, α = 1⟩ passes at s = 20 and 40 and fails at s = 10. |g, α = 0.5⟩ fails at
+s = 10 and 20; s = 40 is open.
+
+**Stopping rule:** this is the last extension. If g2 is still moving after 150k epochs, it is
+reported as not converged, and nothing is trained for longer.
+
 ## Reproducing
 
 ```bash
@@ -124,5 +178,6 @@ uv run python scripts/input_scale_fit.py --workers 10    # Part 1, 20 min on an 
 # the 50k-epoch check (only its Rabi fits at ω = 20 are quoted)
 uv run python scripts/input_scale_fit.py --workers 10 --scales 10 --epochs 50000 --out saved_artifacts/figures/input_scale_fit_50k.json
 scripts/cluster.sh up && scripts/cluster.sh submit configs/input_scale    # Part 2
+scripts/cluster.sh submit configs/input_scale_long       # Part 3
 uv run python scripts/make_sweep_figure.py --prefix scale20_ga1           # one state, one scale
 ```
