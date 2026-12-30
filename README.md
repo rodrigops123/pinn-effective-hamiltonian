@@ -327,6 +327,7 @@ scripts/
     make_basin_figure.py     learned g2 against its initial value (g2 start map)
     input_scale_fit.py       supervised fits of exact trajectories for several input scales
     input_scale_results.py   tables of the input-scale runs, with the protocol's criteria
+    loss_weights_results.py  verdicts of the loss-weight runs, with the criteria of their protocol
     direct_fit.py            least-squares fit of g1, g2 to the data of the PINN sweeps
     rwa_sweep_preparation.py field dimension, Rabi–JC difference and g2 resolution per ω
     g2_bias_diagnostics.py   loss landscape and supervised-fit diagnostics of g2
