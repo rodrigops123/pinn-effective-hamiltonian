@@ -1,0 +1,29 @@
+# Frozen initial-state protocol (docs/studies/initial_states_protocol.md) from |g,2⟩.
+# One of four candidates per seed (g2 start × ODE weight); the lowest total loss is kept.
+experiment:
+  name: states_g2_jc_w1_init005
+  description: JC data from |g,2⟩ at g/ω = 1, learn g1 and g2 with the Rabi model, g2 started at 0.05, ODE loss weighted 1×, 150k epochs.
+  seeds: [110, 111, 112, 113, 114, 115, 116, 117, 118, 119]
+physics:
+  picture: rabi2_ip
+  params: {wc: 1, wa: 1, g1: 1.0, g2: 0}
+  init_state: fock
+  init_state_options: {n: 2, atom: g}
+  dims: {atom: 2, field: 23}
+  positivity: abs
+  coupling_draw: softplus
+  coupling_init: {g2: 0.05}
+data:
+  tfinal: 6.283185307179586  # 2π
+  n_time_steps: 500
+  n_data_points: 500
+model:
+  hidden_units: [100, 100, 100]
+  activation: sine
+  input_scale: 10.0
+training:
+  epochs: 150000
+  learning_rate: 0.001
+  ode_reduction: mean
+  window_start: 0.1
+  window_epochs: 25000

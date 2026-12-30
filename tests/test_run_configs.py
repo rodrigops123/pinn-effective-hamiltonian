@@ -1,4 +1,5 @@
 import importlib.util
+import shlex
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -118,3 +119,44 @@ def test_main_refuses_to_run_outside_the_repository_root(tmp_path, monkeypatch):
 
     with pytest.raises(SystemExit, match="repository root"):
         run_configs.main()
+
+
+def test_manifest_lines_are_the_train_arguments_in_order(tmp_path):
+    jobs = [
+        run_configs.Job(Path("configs/a b.yaml"), "a b", 1, 2.0),
+        run_configs.Job(Path("configs/c.yaml"), "c", 1, 1.0),
+    ]
+    manifest = tmp_path / "slurm" / "manifest.txt"
+
+    run_configs.write_manifest(
+        manifest, jobs, lambda job: [str(job.path), "--output", "out dir"]
+    )
+
+    lines = manifest.read_text().splitlines()
+    assert [shlex.split(line) for line in lines] == [
+        ["configs/a b.yaml", "--output", "out dir"],
+        ["configs/c.yaml", "--output", "out dir"],
+    ]
+    assert run_configs.estimated_core_hours(jobs) == pytest.approx(3.0 / 3.6e6)
+
+
+def test_finished_lines_of_a_manifest_need_a_summary_at_the_commit(tmp_path):
+    configs = [_write_config(tmp_path, name, 10, [1]) for name in ("a", "b", "c")]
+    runs = tmp_path / "runs"
+    for name, commit, summary in [
+        ("a", "abcdef1", False),
+        ("b", "abcdef1", True),
+        ("c", "1234567", True),
+    ]:
+        run = runs / name / f"20260101T000000Z_{commit}"
+        run.mkdir(parents=True)
+        if summary:
+            (run / "summary.json").write_text("{}")
+    manifest = tmp_path / "manifest.txt"
+    jobs = run_configs.plan_jobs(configs, cores=1)
+    run_configs.write_manifest(
+        manifest, jobs, lambda job: [str(job.path), "--output", str(runs)]
+    )
+
+    assert [job.name for job in jobs] == ["a", "b", "c"]
+    assert run_configs.finished_lines(manifest, "abcdef1" + "0" * 33) == [1]

@@ -65,6 +65,16 @@ forces that.
 `--workers N` splits the seeds into N groups, each trained in its own process on one
 thread. A batch gives the same result whichever group it trains in.
 
+Batched training saves a checkpoint every 15 minutes of wall time (`--checkpoint-every`
+seconds) under `saved_artifacts/checkpoints/` (`--checkpoint-dir`; `--no-checkpoint`
+turns them off), and on SIGTERM or Ctrl-C, after which `train.py` exits with status 75.
+Running the same command again resumes the run into the same run directory, and the
+result is bit-identical to an uninterrupted run on the same machine (tested); a
+checkpoint of other settings or another commit is refused. `meta.json` lists the
+resumes (`resumed_utc`), and each `elapsed_seconds` sums the sessions. Checkpoints are
+deleted when the run finishes. A run waiting to resume has no `meta.json` or
+`summary.json`, so the analysis scripts skip it.
+
 Each run writes `saved_artifacts/runs/<name>/<UTC timestamp>_<commit>/`:
 
 ```
@@ -100,7 +110,46 @@ has a finished run (one with `summary.json`) of the current commit is skipped, s
 interrupted batch resumes with the same command. `--epochs`, `--seeds` and `--output`
 pass through to `train.py`; use a separate `--output` for quick checks, or the skip
 check will treat them as finished runs. Per-config logs go to
-`saved_artifacts/run_logs/`.
+`saved_artifacts/run_logs/`. `--manifest FILE` runs nothing: it writes the `train.py`
+arguments of every config still to train, one line each, longest first (for
+`scripts/slurm_node.sh`).
+
+## Running on a Slurm cluster
+
+`scripts/cluster.sh` runs batches on a Slurm cluster reached by SSH,
+driven from your computer. You need key-based SSH access (set `PINN_CLUSTER_HOST` to
+the destination, e.g. a `Host` of `~/.ssh/config`), internet access from the cluster
+(GitHub, PyPI, astral.sh) and the commit to run pushed to GitHub. Nothing is installed
+system-wide: uv goes to `~/.local/bin` and the environment to the clone's `.venv`
+(default clone `~/projects/pinn-effective-hamiltonian`, `PINN_CLUSTER_DIR`).
+
+```bash
+export PINN_CLUSTER_HOST=<ssh destination>
+scripts/cluster.sh up experiments/initial-states   # clone at that commit, uv sync, tests in a Slurm job
+scripts/cluster.sh submit configs/initial_states   # the unfinished configs, 16 at a time
+scripts/cluster.sh status                          # progress, our jobs, failures, other users, load
+scripts/cluster.sh log [line]                      # running configs' last lines, or follow one
+scripts/cluster.sh fetch                           # copy saved_artifacts/ here (do it daily)
+scripts/cluster.sh cancel                          # stop; running configs save a checkpoint
+scripts/cluster.sh resume                          # after cancel or an outage: submit the rest again
+```
+
+`submit` writes a manifest of the unfinished configs (`run_configs.py --manifest`) and
+submits one 8-core job per node (`scripts/slurm_node.sh`), on 2 nodes: 16 cores, the
+share agreed with the group. Each job trains 8 configs at a time from its half of the
+manifest, one core and one thread each, on 4 cores of each socket (packed on one
+NUMA node, as Slurm does by default, they compete for memory bandwidth). The log of
+manifest line i, `saved_artifacts/slurm/logs/<submission>_<i>.out` on the cluster, has
+the peak memory and `EXIT <status>` (75: stopped with a checkpoint); `job_<id>.out`
+lists what each job started and finished. On SIGTERM (`cancel`) every training saves a
+checkpoint first; after a power cut it loses at most the 15 minutes since its last one.
+At the 7-day time limit, and after a node failure, a job goes back to the queue by
+itself and continues. `resume` rebuilds the manifest at the cluster's commit (finished
+configs are skipped, checkpointed ones continue) and submits it again; it and `up`
+refuse while any of our jobs is queued, so no config ever runs twice at once. If a node
+stays down, `cancel` then `resume` moves its configs to the other. The cluster's storage is not a
+backup: the fetched copy is the copy of record. `PINN_CLUSTER_Q`, the ratio of cluster
+to M3 Pro core time from a benchmark, makes `status` print an ETA.
 
 ## Running on AWS
 
@@ -189,6 +238,18 @@ uv run python scripts/make_basin_figure.py
 It writes `saved_artifacts/figures/g2basin_rabi.{pdf,png}` and the per-seed table
 `g2basin_rabi.json`.
 
+## Direct fit
+
+The classical baseline of the PINN sweeps, a least-squares fit of (g1, g2) that solves the
+Schrödinger equation at every step (`docs/studies/direct_fit.md`):
+
+```bash
+uv run python scripts/direct_fit.py             # every sweep and 200 noise draws, about 1 min
+```
+
+It writes `saved_artifacts/figures/direct_fit.json` and refuses a dirty tree unless
+`--allow-dirty`.
+
 ## Conventions
 
 - **Basis.** `qutip.tensor(atom, field)` order: |g,0⟩, …, |g,N−1⟩, |e,0⟩, …, |e,N−1⟩.
@@ -247,17 +308,21 @@ configs/reproduction/        reruns of the legacy experiments
 configs/rwa_sweep/           Rabi vs JC across g/ω, including g = ω (docs/studies/rwa_sweep.md)
 configs/final/               the sweep with 10 seeds and two g2 starts (docs/studies/final_sweep.md)
 configs/final_noise/         the final sweep with measurement noise σ = 0.01 (noise seeds 0–2 at ω = 10, 15; docs/studies/noise_sweep_basins.md)
+configs/initial_states/      the final sweep from other initial states, |e,n⟩, |g,n⟩, |g,α⟩, |e,α⟩ (docs/studies/initial_states_protocol.md)
 configs/g2_basins/           Rabi data at ω = 10, 15 with g2 started at 0.05–1.5 (docs/studies/noise_sweep_basins.md)
 docs/studies/                study reports (index in docs/studies/README.md)
 scripts/
     train.py                 train an experiment, once per seed
     run_configs.py           train many configs at once, skipping finished ones
     aws.sh                   run batches on an AWS EC2 machine
+    cluster.sh               run batches on a Slurm cluster over SSH
+    slurm_node.sh            one 8-core job: train its share of a manifest
     make_figures.py          render the figures of saved runs
     migrate_pickles.py       convert result pickles of earlier code versions
     summarize_runs.py        per-seed couplings, losses and fidelity (the study tables)
     make_sweep_figure.py     learned g2 against g/ω, one candidate per seed by lowest loss
     make_basin_figure.py     learned g2 against its initial value (g2 start map)
+    direct_fit.py            least-squares fit of g1, g2 to the data of the PINN sweeps
     rwa_sweep_preparation.py field dimension, Rabi–JC difference and g2 resolution per ω
     g2_bias_diagnostics.py   loss landscape and supervised-fit diagnostics of g2
     g2_symmetry_check.py     the data are even in g2
@@ -265,7 +330,7 @@ src/pinn_jc/
     physics/                 operators, Hamiltonian registry, initial states, frames
     data/simulate.py         exact QuTiP solutions in a requested frame
     models/                  MLP, complex state network, learnable couplings
-    training/                experiment config, losses, training loop, history
+    training/                experiment config, losses, training loop, checkpoints, history
     experiments.py           experiment files and the multi-seed runner
     evaluation.py            predictions vs exact solution, in the training frame
     sweep.py                 two-start selection and g2 resolution band of the sweep
