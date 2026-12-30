@@ -5,6 +5,8 @@ data that contradict it, most clearly from coherent states at g/ω = 0.05 and 0.
 spectral bias the cause, and does a larger `model.input_scale` s remove it? The sweep used
 s = 10, chosen at ω = 5, for every ω.
 
+The results of Parts 2 and 3 are in [input_scale.md](input_scale.md).
+
 Part 1 is done. Part 2 fixes the PINN runs, their predictions and their criteria **before**
 any of them has run. Part 3, added after Part 2, does the same for one extension.
 
@@ -132,8 +134,8 @@ All 960 runs finished at commit 8057fce. Seeds with |g2 − 1| < 0.05, Rabi data
 
 **Verdict by the criteria above: 2 of 4 coherent settings pass at s = 20, one cause among
 several.** Every control passes at s = 20; at s = 40 that of |e,0⟩ at ω = 15 fails (7/10,
-g2 up to 0.09). Prediction 3 was wrong: |e,0⟩ at ω = 10 does change. The full report
-follows after Part 3.
+g2 up to 0.09). Prediction 3 was wrong: |e,0⟩ at ω = 10 does change. The full report is
+[input_scale.md](input_scale.md).
 
 ## Part 3: longer training at ω = 20
 
@@ -170,6 +172,14 @@ s = 10 and 20; s = 40 is open.
 
 **Stopping rule:** this is the last extension. If g2 is still moving after 150k epochs, it is
 reported as not converged, and nothing is trained for longer.
+
+## Outcome of Part 3 (2026-12-30)
+
+All 480 runs finished at commit 27bc06f. No setting passes: **another cause remains at
+ω = 20**, for both states. g2 stays at 0 at s = 10; it reaches 0.836–0.892 for
+|g, α = 0.5⟩ at s = 40 and 0.906–0.938 for |g, α = 1⟩ at s = 20 and 40, still rising. Every
+control passes. The prediction for |g, α = 1⟩ at s = 20 and 40 was wrong. See
+[input_scale.md](input_scale.md).
 
 ## Reproducing
 
