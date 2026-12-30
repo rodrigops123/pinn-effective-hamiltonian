@@ -109,7 +109,7 @@ g1 = 0.998–1.000 on every selected run of both parts, Rabi and JC data.
   best supervised fit" fails for this setting.
 - **The learned g2 is biased low** even where it passes: 0.944–0.972 at ω = 15 from
   noiseless data, against 1 to better than 0.003 for the direct fit
-  (branch `experiments/direct-fit`).
+  ([direct_fit.md](direct_fit.md)).
 - **The start matters.** Of the starts at g2 = 0.05, all reach the full model for |g, α = 1⟩
   at ω = 15 (s = 20, 40), for |g, α = 0.5⟩ at ω = 15 (s = 40) and, with 150k epochs, come to 0.92–0.94 for
   |g, α = 1⟩ at ω = 20 (s = 40), all with ODE weight 1. For |g, α = 0.5⟩ at ω = 20 (s = 40) and
