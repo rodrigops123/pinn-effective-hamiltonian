@@ -18,6 +18,7 @@ them. In the order they build on each other:
 | [initial_states_protocol.md](initial_states_protocol.md) | Does the sweep's picture hold for other initial states (Fock, coherent)? | Protocol fixed before the runs (growing window; four candidates per seed: two g2 starts × ODE weight 1, 5); α up to 2 on [0, 2π] passes its hardest points on two pilot seeds; results pending |
 | [input_scale_protocol.md](input_scale_protocol.md) | Can the network represent the dynamics at each input scale, and how will the PINN runs be judged? | A network with input 10t learns the fast dynamics at ω = 15 and 20 later and less accurately than with 20t; predictions and criteria fixed before the runs |
 | [input_scale.md](input_scale.md) | Is spectral bias the cause of the false JC models, and does a larger input scale remove it? | One cause among several: input 20t or 40t removes them from coherent states at ω = 15; at ω = 20, even with 150k epochs, g2 reaches at most 0.84–0.94; longer training alone changes nothing |
+| [loss_weights_protocol.md](loss_weights_protocol.md) | Does a smaller ODE weight or a decaying learning rate bring g2 to the truth at input 40t, and does the weight alone remove the false JC models at 10t? | Frozen protocol, no runs yet: 64 configs, criteria fixed before the runs, confirmation on new seeds |
 | [related_work.md](related_work.md) | Is the finding of the paper new? | Wrong parameters behind a good fit are known; a false rotating-wave model caused by spectral bias was not found |
 
 ## Conventions shared by the reports

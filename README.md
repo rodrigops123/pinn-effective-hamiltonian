@@ -311,6 +311,7 @@ configs/final_noise/         the final sweep with measurement noise σ = 0.01 (n
 configs/initial_states/      the final sweep from other initial states, |e,n⟩, |g,n⟩, |g,α⟩, |e,α⟩ (docs/studies/initial_states_protocol.md)
 configs/input_scale/         six of its settings with input 20t and 40t instead of 10t (docs/studies/input_scale.md)
 configs/input_scale_long/    two of them at ω = 20 with 150k epochs (same report, Part 3)
+configs/loss_weights/        smaller ODE weight or decaying learning rate, at input 40t and 10t (docs/studies/loss_weights_protocol.md)
 configs/g2_basins/           Rabi data at ω = 10, 15 with g2 started at 0.05–1.5 (docs/studies/noise_sweep_basins.md)
 docs/studies/                study reports (index in docs/studies/README.md)
 scripts/
